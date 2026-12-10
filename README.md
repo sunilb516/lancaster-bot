@@ -75,6 +75,15 @@ Data is saved as JSON in `./data` (sites, flows, rules, bot setups, run results,
 8. **Runs**: live progress and log, per-run step log, screenshot of the final page, and **CSV export**
    (email, password and all generated data, so the test accounts can be found and cleaned up later).
 
+## Temp mail (test tab)
+
+**Test → Temp mail** makes throwaway inboxes with [mail.tm](https://mail.tm)'s free public API (no key or sign-up).
+Pick how many (1-200 at a time), the domain, and optionally a name start and one password for all of them; blank gives each a random one.
+Click an inbox to see its mail (it re-checks every 8 s while open), and click a mail to read it. Codes (4-8 digits) and links found in the mail
+can be copied with one click. **Check all** counts the mail in every inbox, **Copy all** copies every address and password as CSV, and
+deleting an inbox also deletes it on mail.tm. Inboxes are saved in `data/tempmail.json`.
+mail.tm allows about 8 requests a second, so big batches are made one after another and slowed down automatically.
+
 ## Browser profiles
 
 Every run gets a new browser context (no shared cookies or storage) with a unique combination of viewport, device

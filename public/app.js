@@ -94,6 +94,7 @@ const ICON_PATHS = {
   package: '<path d="M21 7.5 12 2.5 3 7.5v9l9 5 9-5z"/><path d="m3 7.5 9 5 9-5M12 12.5v9M7.5 5l9 5"/>',
   compass: '<circle cx="12" cy="12" r="9.5"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',
   lock: '<rect x="4.5" y="10.5" width="15" height="10.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  mail: '<rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="m3 6 9 7 9-7"/>',
 };
 function icon(name, size = 16, extra = '') {
   return `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${ICON_PATHS[name] || ''}</svg>`;
@@ -286,6 +287,9 @@ const loadConfigs = async () => (S.configs = await api('GET', '/api/configs'));
 const loadRules = async () => (S.rules = await api('GET', '/api/rules'));
 const loadRuns = async () => (S.runs = await api('GET', '/api/runs'));
 const loadDatasets = async () => (S.datasets = await api('GET', '/api/datasets'));
+// Temp mail tab (mail.tm inboxes)
+S.tm = { list: [], domains: [], domainErr: '', sel: null, msgs: null, msgErr: '', msg: null, count: 5, prefix: '', domain: '', password: '', auto: true, creating: false, checking: false, filter: '' };
+const loadTempMail = async () => (S.tm.list = await api('GET', '/api/tempmail'));
 const loadVariants = async () => {
   if (LOCKED()) return;
   const r = await api('GET', '/api/variants');
@@ -321,6 +325,7 @@ const NAV = [
   { group: 'Data', items: [['data', 'Test data', 'table']] },
   { group: 'Run', items: [['configs', 'Bot setup', 'sliders'], ['runs', 'Runs', 'activity']] },
   { group: 'Network', items: [['proxy', 'Proxy', 'network']] },
+  { group: 'Test', items: [['tempmail', 'Temp mail', 'mail']] },
   { group: 'Share', items: [['variants', 'Variants', 'package']], mainOnly: true },
 ];
 
@@ -332,6 +337,10 @@ function navCount(tab) {
     return ready ? `${ready} ready` : '';
   }
   if (tab === 'configs') return S.configs.length || '';
+  if (tab === 'tempmail') {
+    const unseen = S.tm.list.reduce((n, a) => n + (a.unseen || 0), 0);
+    return unseen ? `${unseen} new` : S.tm.list.length || '';
+  }
   if (tab === 'variants') return S.variants.some((v) => v.building) ? { live: 1, label: 'building' } : S.variants.length || '';
   if (tab === 'runs') {
     const live = S.runs.filter((b) => b.active).length;
@@ -368,7 +377,7 @@ async function boot() {
   S.catalog = await api('GET', '/api/catalog');
   S.FT = Object.fromEntries(S.catalog.fieldTypes.map((f) => [f.value, f]));
   applyVariant();
-  await Promise.all([loadSites(), loadFlows(), loadConfigs(), loadRules(), loadRuns(), loadProxy(), loadDatasets(), loadVariants()]);
+  await Promise.all([loadSites(), loadFlows(), loadConfigs(), loadRules(), loadRuns(), loadProxy(), loadDatasets(), loadVariants(), loadTempMail()]);
   S.dsColumns = await api('GET', '/api/datasets/columns');
   S.record = await api('GET', '/api/record');
   connectEvents();
@@ -517,6 +526,7 @@ function setTab(t) {
   S.tab = t;
   history.replaceState(null, '', `#${t}`);
   if (t === 'runs') refreshRuns().then(() => S.tab === 'runs' && render());
+  if (t === 'tempmail') tmEnter();
   render();
 }
 
@@ -3035,6 +3045,272 @@ async function onLiveClick(e) {
 // ======================= event delegation =======================
 const main = $('#main');
 
+// ======================= TEMP MAIL (test tab) =======================
+// Disposable inboxes from mail.tm's free API: make as many as you need, then read what arrives.
+async function copyText(text, what = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  toast(what);
+}
+
+async function tmEnter() {
+  if (!S.tm.domains.length) {
+    try {
+      S.tm.domains = await api('GET', '/api/tempmail/domains');
+      S.tm.domainErr = '';
+    } catch (e) {
+      S.tm.domainErr = e.message;
+    }
+    if (S.tab === 'tempmail') render();
+  }
+  if (S.tm.sel && !S.tm.msgs) tmLoadMsgs();
+}
+
+/** Load the open inbox's messages; re-renders only when something changed. */
+async function tmLoadMsgs(force = false) {
+  const id = S.tm.sel;
+  if (!id) return;
+  try {
+    const msgs = await api('GET', `/api/tempmail/${encodeURIComponent(id)}/messages`);
+    if (S.tm.sel !== id) return;
+    const sig = (l) => (l || []).map((m) => `${m.id}:${m.seen}`).join(',');
+    const changed = force || sig(msgs) !== sig(S.tm.msgs) || S.tm.msgErr;
+    const before = S.tm.msgs;
+    S.tm.msgs = msgs;
+    S.tm.msgErr = '';
+    const a = S.tm.list.find((x) => x.id === id);
+    if (a) Object.assign(a, { count: msgs.length, unseen: msgs.filter((m) => !m.seen).length, lastChecked: new Date().toISOString() });
+    if (before && msgs.length > before.length) toast(`${plural(msgs.length - before.length, 'new mail')} for ${a?.address ?? 'this inbox'}`);
+    if (changed && S.tab === 'tempmail') tmRender();
+  } catch (e) {
+    if (S.tm.sel !== id) return;
+    S.tm.msgErr = e.message;
+    if (S.tab === 'tempmail') tmRender();
+  }
+}
+
+/** Re-render, but not while you are typing in one of this screen's boxes. */
+function tmRender() {
+  const f = document.activeElement;
+  if (f && $('#main').contains(f) && isTextish(f)) return renderNav();
+  render();
+}
+
+// check the open inbox every 8 s while this screen is showing
+setInterval(() => {
+  if (S.tab === 'tempmail' && S.tm.sel && S.tm.auto && !S.tm.msg && !document.hidden) tmLoadMsgs();
+}, 8000);
+
+function tmMessageView(m) {
+  const doc = m.html
+    ? `<base target="_blank"><style>body{font:14px system-ui,sans-serif;margin:12px;color:#111;background:#fff}img{max-width:100%}</style>${m.html}`
+    : '';
+  return `<div class="detail-body">
+    <div class="row" style="margin-bottom:14px">${btn('tmBack', 'Back to inbox', { cls: 'ghost small', ic: 'chevL' })}</div>
+    <h2 style="font:600 18px var(--font-display);margin:0 0 6px">${esc(m.subject || '(no subject)')}</h2>
+    <p class="muted small" style="margin:0 0 14px">From <b>${esc(m.from?.name || '')}</b> &lt;${esc(m.from?.address || '')}&gt; · ${esc(fmtTime(m.createdAt))}</p>
+    ${
+      m.codes?.length
+        ? `<div class="section"><div class="section-title" style="margin-bottom:8px">Codes found</div><div class="chips">${m.codes
+            .map((c) => `<button class="chip mono" data-act="tmCopy" data-text="${esc(c)}" title="Copy">${icon('copy', 13)} ${esc(c)}</button>`)
+            .join('')}</div></div>`
+        : ''
+    }
+    ${
+      m.links?.length
+        ? `<details class="section"><summary class="section-title" style="cursor:pointer">Links in this mail (${m.links.length})</summary><div style="margin-top:8px">${m.links
+            .map(
+              (l) => `<div class="row" style="flex-wrap:nowrap;margin-bottom:4px">${iconBtn('tmCopy', 'copy', 'Copy link', 'ghost small', `data-text="${esc(l)}"`)}<a class="mono small" href="${esc(l)}" target="_blank" rel="noopener" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l)}</a></div>`,
+            )
+            .join('')}</div></details>`
+        : ''
+    }
+    ${m.attachments?.length ? `<p class="muted small">Attachments: ${m.attachments.map((x) => esc(x.filename)).join(', ')}</p>` : ''}
+    ${
+      doc
+        ? `<iframe class="tm-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="${esc(doc)}"></iframe>`
+        : `<pre class="tm-text">${esc(m.text || '(empty message)')}</pre>`
+    }
+  </div>`;
+}
+
+function viewTempMail() {
+  const t = S.tm;
+  const q = t.filter.trim().toLowerCase();
+  const shown = q ? t.list.filter((a) => a.address.includes(q)) : t.list;
+  const domainSel = t.domains.length
+    ? `<select data-tm="domain">${t.domains.map((d) => `<option value="${esc(d)}" ${d === t.domain ? 'selected' : ''}>@${esc(d)}</option>`).join('')}</select>`
+    : `<select disabled><option>${t.domainErr ? 'mail.tm not reachable' : 'Loading…'}</option></select>`;
+  const list = `<div class="panel" style="margin:4px 2px 10px">
+      <div class="grid" style="grid-template-columns: 70px 1fr; gap:8px">
+        <label class="field"><span class="label">How many</span><input type="number" min="1" max="200" data-tm="count" value="${esc(t.count)}"></label>
+        <label class="field"><span class="label">Domain</span>${domainSel}</label>
+      </div>
+      <label class="field" style="margin-top:8px"><span class="label">Name start (optional)</span><input data-tm="prefix" value="${esc(t.prefix)}" placeholder="e.g. qa  →  qax7k2m9@…"></label>
+      <label class="field" style="margin-top:8px"><span class="label">Password (optional)</span><input data-tm="password" value="${esc(t.password)}" placeholder="blank = a random one per inbox"></label>
+      ${t.domainErr ? `<p class="small err" style="margin:8px 0 0">${esc(t.domainErr)}</p>` : ''}
+      <div class="row" style="margin-top:10px">${btn('tmCreate', t.creating ? 'Making…' : 'Make inboxes', { cls: 'primary', ic: 'plus', attrs: t.creating || !t.domains.length ? 'disabled' : '' })}</div>
+    </div>
+    <div class="list-head"><span>Inboxes</span><span>${t.list.length || ''}</span></div>
+    ${
+      t.list.length
+        ? `<div class="row" style="padding:0 6px 8px;gap:4px">
+            ${btn('tmCheckAll', t.checking ? 'Checking…' : 'Check all', { cls: 'ghost tiny', ic: 'refresh', attrs: t.checking ? 'disabled' : '', title: 'Count the mail in every inbox' })}
+            ${btn('tmCopyAll', 'Copy all', { cls: 'ghost tiny', ic: 'copy', title: 'Copy every address and password (CSV)' })}
+            ${btn('tmDelAll', 'Delete all', { cls: 'ghost tiny danger', ic: 'trash' })}
+          </div>
+          ${t.list.length > 8 ? `<div style="padding:0 6px 8px"><input data-tm="filter" value="${esc(t.filter)}" placeholder="Find an address…" style="width:100%"></div>` : ''}`
+        : ''
+    }
+    ${
+      shown.length
+        ? shown
+            .map(
+              (a) => `<button class="li ${t.sel === a.id ? 'sel' : ''}" data-act="tmOpen" data-id="${esc(a.id)}">
+          <span class="li-title mono" style="font-size:12.5px">${esc(a.address)}</span><span class="li-side">${a.unseen ? `<span class="pill running">${a.unseen} new</span>` : a.count ? esc(a.count) : ''}</span>
+          <span class="li-meta">Made ${ago(a.createdAt)}${a.lastChecked ? ` · checked ${ago(a.lastChecked)}` : ''}</span></button>`,
+            )
+            .join('')
+        : `<p class="muted small" style="padding:4px 10px">${t.list.length ? 'No address matches.' : 'No inboxes yet.'}</p>`
+    }`;
+
+  const a = t.list.find((x) => x.id === t.sel);
+  let detail;
+  if (!a) {
+    detail = empty(
+      'mail',
+      t.list.length ? 'Pick an inbox' : 'Make some temp inboxes',
+      t.list.length
+        ? 'Choose an address on the left to see the mail it got.'
+        : 'Uses mail.tm’s free public API (no key needed). Each inbox is a real address that can receive mail; they’re saved here so you can come back to them.',
+    );
+  } else {
+    const head = `<div class="detail-head">
+        <div class="dh-main">
+          <div class="row" style="gap:6px;flex-wrap:nowrap"><b class="mono" style="font-size:15px;overflow:hidden;text-overflow:ellipsis">${esc(a.address)}</b>${iconBtn('tmCopy', 'copy', 'Copy address', 'ghost small', `data-text="${esc(a.address)}"`)}</div>
+          <div class="dh-meta"><span>Password <span class="mono">${esc(a.password)}</span></span>${iconBtn('tmCopy', 'copy', 'Copy password', 'ghost small', `data-text="${esc(a.password)}"`)}<span class="dot-sep">Made ${ago(a.createdAt)}</span></div>
+        </div>
+        <div class="dh-actions">
+          <label class="flag small" title="Check this inbox every 8 seconds"><input type="checkbox" data-tm="auto" ${t.auto ? 'checked' : ''}> Auto-refresh</label>
+          ${btn('tmRefresh', 'Refresh', { cls: 'small', ic: 'refresh' })}
+          ${iconBtn('tmDel', 'trash', 'Delete this inbox', 'ghost small danger', `data-id="${esc(a.id)}"`)}
+        </div>
+      </div>`;
+    let body;
+    if (t.msg) body = tmMessageView(t.msg);
+    else if (t.msgErr) body = `<div class="detail-body"><p class="err">${esc(t.msgErr)}</p>${btn('tmRefresh', 'Try again', { cls: 'small', ic: 'refresh' })}</div>`;
+    else if (!t.msgs) body = `<div class="detail-body"><div class="skel" style="height:44px"></div><div class="skel" style="height:44px;margin-top:8px"></div></div>`;
+    else if (!t.msgs.length)
+      body = `<div class="detail-body">${empty('mail', 'No mail yet', `Send something to <b class="mono">${esc(a.address)}</b>.${t.auto ? ' This inbox is checked every 8 seconds.' : ''}`, '', true)}</div>`;
+    else
+      body = `<div class="detail-body"><div class="tablewrap"><table class="hover"><thead><tr><th>From</th><th>Subject</th><th>Received</th></tr></thead><tbody>
+        ${t.msgs
+          .map(
+            (m) => `<tr data-act="tmMsg" data-id="${esc(m.id)}" style="cursor:pointer${m.seen ? '' : ';font-weight:600'}">
+            <td>${esc(m.from?.name || m.from?.address || '')}<div class="muted small mono" style="font-weight:400">${esc(m.from?.address || '')}</div></td>
+            <td class="cell-main">${m.seen ? '' : '<span class="pill running" style="margin-right:6px">new</span>'}${esc(m.subject || '(no subject)')}<div class="muted small" style="font-weight:400">${esc((m.intro || '').slice(0, 140))}</div></td>
+            <td class="muted small" style="white-space:nowrap">${esc(ago(m.createdAt))}</td></tr>`,
+          )
+          .join('')}</tbody></table></div></div>`;
+    detail = head + body;
+  }
+  return `<div class="page">${pageHead('Temp mail', 'Test tab: make throwaway inboxes with mail.tm’s free API and read the mail they get.')}<div class="md"><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div></div>`;
+}
+
+Object.assign(ACT, {
+  tmCreate: async () => {
+    const count = Math.floor(Number(S.tm.count));
+    if (!(count >= 1 && count <= 200)) throw new Error('How many: 1 to 200');
+    S.tm.creating = true;
+    render();
+    try {
+      const r = await api('POST', '/api/tempmail', { count, domain: S.tm.domain || S.tm.domains[0], prefix: S.tm.prefix, password: S.tm.password });
+      S.tm.list = [...r.made, ...S.tm.list.filter((x) => !r.made.some((m) => m.id === x.id))];
+      if (r.error) toast(`Made ${r.made.length} of ${count}: ${r.error}`, true);
+      else toast(`Made ${plural(r.made.length, 'inbox', 'inboxes')}`);
+      if (r.made.length === 1 || !S.tm.sel) {
+        S.tm.sel = r.made[0].id;
+        S.tm.msgs = [];
+        S.tm.msg = null;
+      }
+    } finally {
+      S.tm.creating = false;
+      render();
+    }
+  },
+  tmOpen: (el) => {
+    if (S.tm.sel === el.dataset.id && !S.tm.msg) return;
+    S.tm.sel = el.dataset.id;
+    S.tm.msgs = null;
+    S.tm.msg = null;
+    S.tm.msgErr = '';
+    render();
+    return tmLoadMsgs(true);
+  },
+  tmRefresh: () => {
+    S.tm.msg = null;
+    return tmLoadMsgs(true);
+  },
+  tmMsg: async (el) => {
+    const m = await api('GET', `/api/tempmail/${encodeURIComponent(S.tm.sel)}/messages/${encodeURIComponent(el.dataset.id)}`);
+    const row = S.tm.msgs?.find((x) => x.id === m.id);
+    if (row && !row.seen) {
+      row.seen = true;
+      const a = S.tm.list.find((x) => x.id === S.tm.sel);
+      if (a) a.unseen = Math.max(0, (a.unseen || 0) - 1);
+    }
+    S.tm.msg = m;
+    render();
+  },
+  tmBack: () => {
+    S.tm.msg = null;
+    render();
+  },
+  tmCopy: (el) => copyText(el.dataset.text, 'Copied'),
+  tmCopyAll: () => copyText(['email,password', ...S.tm.list.map((a) => `${a.address},${a.password}`)].join('\n'), `Copied ${plural(S.tm.list.length, 'address', 'addresses')} with passwords`),
+  tmCheckAll: async () => {
+    S.tm.checking = true;
+    render();
+    try {
+      const r = await api('POST', '/api/tempmail/check-all');
+      await loadTempMail();
+      const errs = r.filter((x) => x.error).length;
+      const unseen = r.reduce((n, x) => n + (x.unseen || 0), 0);
+      toast(`Checked ${plural(r.length, 'inbox', 'inboxes')}: ${unseen} new${errs ? ` · ${errs} failed` : ''}`, !!errs);
+    } finally {
+      S.tm.checking = false;
+      render();
+    }
+  },
+  tmDel: async (el) => {
+    const a = S.tm.list.find((x) => x.id === el.dataset.id);
+    if (!a || !(await ask('Delete this inbox?', `<b class="mono">${esc(a.address)}</b> is deleted on mail.tm too, with its mail. This can't be undone.`, { confirmText: 'Delete', danger: true }))) return;
+    await api('DELETE', `/api/tempmail/${encodeURIComponent(a.id)}`);
+    S.tm.list = S.tm.list.filter((x) => x.id !== a.id);
+    if (S.tm.sel === a.id) Object.assign(S.tm, { sel: null, msgs: null, msg: null });
+    render();
+  },
+  tmDelAll: async () => {
+    const n = S.tm.list.length;
+    if (!(await ask(`Delete all ${n} inboxes?`, 'They are deleted on mail.tm too, with their mail. This can’t be undone.', { confirmText: 'Delete all', danger: true }))) return;
+    for (const a of [...S.tm.list]) {
+      await api('DELETE', `/api/tempmail/${encodeURIComponent(a.id)}`).catch(() => {});
+      S.tm.list = S.tm.list.filter((x) => x.id !== a.id);
+    }
+    Object.assign(S.tm, { sel: null, msgs: null, msg: null });
+    toast(`Deleted ${plural(n, 'inbox', 'inboxes')}`);
+    render();
+  },
+});
+
 main.addEventListener('click', async (e) => {
   const a = e.target.closest('[data-act]');
   if (!a || !ACT[a.dataset.act]) return;
@@ -3061,6 +3337,17 @@ function routeEdit(el) {
   if (el.dataset.r || el.dataset.rregen) return onRuleEdit(el);
   if (el.dataset.cfg || el.dataset.cfglist) return onCfgEdit(el);
   if (el.dataset.px) return onProxyEdit(el);
+  if (el.dataset.tm) {
+    S.tm[el.dataset.tm] = el.type === 'checkbox' ? el.checked : el.value;
+    if (el.dataset.tm === 'auto') render();
+    if (el.dataset.tm === 'filter') {
+      render();
+      const f = $('[data-tm="filter"]');
+      f?.focus();
+      f?.setSelectionRange(f.value.length, f.value.length);
+    }
+    return;
+  }
   if (el.dataset.ds || (el.dataset.f && el.closest('table.dsgrid'))) return onDsEdit(el);
   if (el.id === 'importMode') return (S.importMode = el.value);
   if (el.id === 'testNet') return (S.flowTest.network = el.value), saveFlowTestPrefs();
@@ -3266,7 +3553,7 @@ function maybeStartTour() {
   setTimeout(() => !T.on && !$('#modal .scrim') && startTour(), 700);
 }
 
-const VIEWS = { home: viewHome, sites: viewSites, flows: viewFlows, rules: viewRules, data: viewData, configs: viewConfigs, runs: viewRuns, proxy: viewProxy, variants: viewVariants };
+const VIEWS = { home: viewHome, sites: viewSites, flows: viewFlows, rules: viewRules, data: viewData, configs: viewConfigs, runs: viewRuns, proxy: viewProxy, variants: viewVariants, tempmail: viewTempMail };
 
 /** the floating "Live run" window: only the live panel, nothing else */
 async function bootPanel() {

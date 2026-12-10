@@ -411,3 +411,17 @@ export interface Batch {
   total: number;
   runs: RunResult[];
 }
+
+/** A disposable inbox made on mail.tm (Temp mail tab). */
+export interface TempMailAccount {
+  /** mail.tm's account id */
+  id: string;
+  address: string;
+  password: string;
+  /** mail.tm login token (renewed with the password when it expires) */
+  token: string;
+  createdAt: string;
+  lastChecked?: string;
+  count?: number;
+  unseen?: number;
+}

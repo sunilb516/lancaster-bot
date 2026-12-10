@@ -798,3 +798,6 @@ fieldset.steps-lock:disabled .row-actions { display: none; }
 .tour-body code { font-family: var(--mono); font-size: 12px; }
 .tour-actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
 .tour-actions .grow { flex: 1; }
+/* ---------- Temp mail (test tab) ---------- */
+.tm-frame { width: 100%; min-height: 520px; height: 65vh; border: 1px solid var(--line); border-radius: var(--radius-lg); background: #fff; }
+.tm-text { white-space: pre-wrap; word-break: break-word; font: 13px/1.55 var(--font-mono, ui-monospace, monospace); background: var(--bg-subtle); border-radius: var(--radius-lg); padding: 14px 16px; margin: 0; }

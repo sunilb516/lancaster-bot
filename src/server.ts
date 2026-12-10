@@ -8,7 +8,8 @@ import { FINGERPRINT_POOL_SIZE } from './runner/fingerprint';
 import { generateIdentity, jobCombos } from './runner/identity';
 import { BatchRunner } from './runner/runner';
 import { describeProxy, hitRotateUrl, isPerRequestRotation, parseProxyList, pickProxy, testProxy, withSession } from './proxy';
-import { batches, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, usedFingerprints, variants } from './store';
+import { batches, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
+import * as tm from './tempmail';
 import { batchCsv, batchXlsx } from './runExport';
 import { COLUMNS, datasetSummary, eligibleRecords, exportCsv, exportXlsx, importFile, normalizeRecord, suggest, validateRecord, validateRecords } from './dataset';
 import type { Dataset, Flow, NetworkMode, ProxySettings, RunCommand, RunConfig, Site, TestRecord, VariantDef } from './types';
@@ -697,6 +698,22 @@ app.post('/api/variants/:id/reveal', h(async (req) => {
     throw bad((e as Error).message);
   }
 }));
+
+// ---------- temp mail (test tab): disposable inboxes on mail.tm ----------
+app.get('/api/tempmail', h(() => tempMails.all().map(tm.publicAccount).sort((a, b) => b.createdAt.localeCompare(a.createdAt))));
+app.get('/api/tempmail/domains', h(() => tm.domains()));
+app.post('/api/tempmail', h(async (req) => {
+  const b = req.body ?? {};
+  const count = Math.floor(Number(b.count) || 1);
+  if (count < 1 || count > 200) throw bad('Make between 1 and 200 inboxes at a time');
+  const out = await tm.createMany(count, { domain: b.domain ? String(b.domain) : undefined, prefix: b.prefix ? String(b.prefix) : undefined, password: b.password ? String(b.password) : undefined });
+  if (!out.made.length && out.error) throw Object.assign(new Error(out.error), { status: 502 });
+  return { made: out.made.map(tm.publicAccount), error: out.error };
+}));
+app.post('/api/tempmail/check-all', h(() => tm.checkAll()));
+app.get('/api/tempmail/:id/messages', h((req) => tm.messages(param(req, 'id'))));
+app.get('/api/tempmail/:id/messages/:mid', h((req) => tm.message(param(req, 'id'), param(req, 'mid'))));
+app.delete('/api/tempmail/:id', h((req) => tm.remove(param(req, 'id'), req.query.remote !== '0')));
 
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   res.status(err.status ?? 500).json({ error: err.message });

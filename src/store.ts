@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { Batch, DataSettings, Dataset, Flow, ProxySettings, Rule, RunConfig, Site, VariantDef } from './types';
+import type { Batch, DataSettings, Dataset, Flow, ProxySettings, Rule, RunConfig, Site, TempMailAccount, VariantDef } from './types';
 
 // a locked variant started from the source folder (no AUTOREG_DATA) keeps its data apart from the main app's
 const variantDataDir = () => path.join('data', 'variants', path.basename(process.env.AUTOREG_VARIANT!).replace(/\.json$/i, ''));
@@ -255,6 +255,8 @@ export function migrateRules() {
 }
 export const configs = collection<RunConfig>('configs');
 export const variants = collection<VariantDef>('variants');
+/** Temp mail tab: inboxes made on mail.tm */
+export const tempMails = collection<TempMailAccount>('tempmail');
 
 /** small state file of a locked variant: which build it was last seeded from */
 const VARIANT_STATE_FILE = path.join(DATA_DIR, 'variant-state.json');
