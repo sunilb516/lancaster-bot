@@ -165,6 +165,30 @@ mock.setAdvance(true);
   otp.setOtpSource(async (email, since) => mock.codeFor(email, since));
 }
 
+// ---------- 4b. the email box: wiped while the page starts up / not there at all ----------
+console.log('\n4b) Email box that loses its text, and one that is missing');
+{
+  mock.setWipeEmail(1);
+  const w = new BatchRunner({ flow, site, rules: store.rules.all(), config: baseCfg, dryRun: false }, quiet);
+  await w.start();
+  mock.setWipeEmail(0);
+  const r = w.batch.runs[0];
+  check(r.status === 'success' && mock.registered.some((g) => g.email === r.identity!.email), `email box emptied by the page → typed again → ${r.status}${r.error ? ` (${r.error})` : ''}`);
+
+  mock.setEmailMissing(true);
+  const emailStep = flow.steps.findIndex((s) => s.field === 'email');
+  const m = new BatchRunner({ flow, site, rules: store.rules.all(), config: { ...baseCfg, stepTimeoutMs: 1500 }, dryRun: true, longWaitMs: 1500 }, quiet);
+  const run = m.batch.runs[0];
+  const done = m.start();
+  await until(() => !!run.waiting || run.status === 'failed', 'paused at the missing email box', 60000);
+  check(!!run.waiting && run.cursor === emailStep, `email box missing → paused at the email step (step ${(run.cursor ?? -1) + 1}), did not go on to Continue`);
+  check(run.log.some((l) => l.stepIndex === emailStep && l.status === 'rule' && /trying again/.test(l.message ?? '')), 'looked for it again before pausing');
+  check(!mock.codeFor(run.identity!.email, 0) && !run.log.some((l) => l.stepIndex > emailStep && l.status === 'ok'), 'no later step ran (no code was sent)');
+  m.control(0, { cmd: 'finish', result: 'failed' });
+  await done;
+  mock.setEmailMissing(false);
+}
+
 // ---------- 5. test data: email + names → run → used ----------
 console.log('\n5) Test data');
 const ds = await import('../src/dataset');

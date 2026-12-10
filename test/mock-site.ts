@@ -23,6 +23,8 @@ export function startMockSite(port = 4501) {
   const progress = new Map<string, { screen: number; lookingFor?: string }>();
   let codeDelayMs = 0; // how long "the mail" takes to arrive
   let advance = true; // code boxes jump to the next box by themselves
+  let wipeEmail = 0; // the email box empties itself this many times after something is typed (a page still starting up)
+  let emailMissing = false; // the email box is not on the page (another kind of box is)
 
   const app = express();
   app.use(express.json());
@@ -39,7 +41,7 @@ button.primary{width:100%;padding:12px;border-radius:20px;background:#0a6;color:
   <div class="social"><button type="button">Google</button><button type="button">Apple</button><button type="button">Facebook</button></div>
   <p>or continue with</p>
   <form id="f1" novalidate>
-    <label for="email">Email</label><input id="email" name="email" type="email">
+    ${emailMissing ? '<label for="zz">Promo code</label><input id="zz" name="zz">' : '<label for="email">Email</label><input id="email" name="email" type="email">'}
     <p><small>We'll send a verification code to your email address.</small></p>
     <p id="e1" class="err"></p>
     <button class="primary" type="submit">Continue</button>
@@ -77,9 +79,11 @@ const $ = (id) => document.getElementById(id);
 const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 const show = (n) => { ['s1', 's2', 's3', 's4'].forEach((id, k) => $(id).classList.toggle('hide', k !== n - 1)); post('/api/progress', { email, screen: n, lookingFor }); };
 let email = '', lookingFor = '';
+let wipes = ${wipeEmail};
+$('email')?.addEventListener('input', (e) => { if (wipes > 0) { wipes--; setTimeout(() => (e.target.value = ''), 120); } });
 $('f1').addEventListener('submit', async (e) => {
   e.preventDefault();
-  email = $('email').value.trim();
+  email = ($('email') ?? $('zz')).value.trim();
   const j = await post('/api/send-code', { email });
   if (!j.ok) return void ($('e1').textContent = j.error);
   $('sentTo').textContent = email;
@@ -154,6 +158,8 @@ $('c4').addEventListener('click', async () => {
     codeFor: (email: string, since: number) => string | null;
     setCodeDelay: (ms: number) => void;
     setAdvance: (on: boolean) => void;
+    setWipeEmail: (times: number) => void;
+    setEmailMissing: (on: boolean) => void;
     close: () => void;
   }>((resolve) => {
     const server: Server = app.listen(port, '127.0.0.1', () =>
@@ -168,6 +174,8 @@ $('c4').addEventListener('click', async () => {
         },
         setCodeDelay: (ms) => void (codeDelayMs = ms),
         setAdvance: (on) => void (advance = on),
+        setWipeEmail: (n) => void (wipeEmail = n),
+        setEmailMissing: (on) => void (emailMissing = on),
         close: () => server.close(),
       }),
     );

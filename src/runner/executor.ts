@@ -284,14 +284,36 @@ export function scopes(page: Page): Frame[] {
  * hidden copies of a field (mobile + desktop layouts, templates, closed modals): it would keep
  * looking at the hidden copy while the visible one sits right there.
  */
-export async function firstVisible(loc: Locator): Promise<{ hit: Locator | null; count: number }> {
+export async function firstVisible(loc: Locator, accept?: (l: Locator) => Promise<boolean>): Promise<{ hit: Locator | null; count: number }> {
   const count = await loc.count();
   for (let i = 0; i < Math.min(count, 25); i++) {
     const l = loc.nth(i);
-    if (await l.isVisible()) return { hit: l, count };
+    if ((await l.isVisible()) && (!accept || (await accept(l)))) return { hit: l, count };
   }
   return { hit: null, count };
 }
+
+/** a box you can type into (not a label, a heading, a checkbox or a button that happens to match the recorded text) */
+export const isTypable = (l: Locator) =>
+  l
+    .evaluate((el: HTMLElement) => {
+      if (el instanceof HTMLInputElement) return !['hidden', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color'].includes(el.type) && !el.disabled;
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return !el.disabled;
+      if (el.isContentEditable) return true;
+      return ['textbox', 'combobox', 'searchbox', 'spinbutton', 'listbox'].includes(el.getAttribute('role') ?? '') || el.hasAttribute('aria-haspopup');
+    })
+    .catch(() => false);
+
+/** what a box holds now (null when it can't be read, e.g. it left the page) */
+const boxValue = (l: Locator) =>
+  l
+    .evaluate((el: HTMLElement) => (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement ? el.value : el.isContentEditable ? (el.textContent ?? '') : null))
+    .catch(() => null);
+/** "the same" after the site's own formatting (spaces, dashes, brackets, case) */
+const sameText = (got: string, want: string) => {
+  const n = (s: string) => s.toLowerCase().replace(/[\s\-().]/g, '');
+  return n(got) === n(want) || (n(got).length > 0 && n(got).includes(n(want)));
+};
 
 /** Try each selector in priority order until one is visible (or attached, when allowHidden). */
 /** Set `aborted` to make a waiting step give up early (e.g. a human check appeared). */
@@ -300,7 +322,7 @@ export interface StepSignal {
   reason?: string;
 }
 
-export async function resolve(page: Page, sel: SelectorSet, timeoutMs: number, allowHidden = false, signal?: StepSignal): Promise<Locator> {
+export async function resolve(page: Page, sel: SelectorSet, timeoutMs: number, allowHidden = false, signal?: StepSignal, accept?: (l: Locator) => Promise<boolean>): Promise<Locator> {
   const deadline = Date.now() + timeoutMs;
   const hiddenAfter = Date.now() + timeoutMs / 3;
   for (;;) {
@@ -310,7 +332,7 @@ export async function resolve(page: Page, sel: SelectorSet, timeoutMs: number, a
     for (const scope of scopes(page)) {
       for (const c of candidates(scope, sel)) {
         try {
-          const { hit, count } = await firstVisible(c);
+          const { hit, count } = await firstVisible(c, accept);
           if (hit) return hit;
           if (count > 0) {
             hiddenMatches += count;
@@ -795,7 +817,9 @@ export async function executeStep(ctx: ExecContext, step: Step): Promise<string 
 
     case 'fill':
     case 'select': {
-      const loc = await resolve(page, needSel(), timeoutMs, true, ctx.signal);
+      // a text field must land on a box you can type into - never on its caption or some other element
+      const textField = step.action === 'fill' && !CHOICE_FIELDS.includes(step.field);
+      const loc = await resolve(page, needSel(), timeoutMs, !textField, ctx.signal, textField ? isTypable : undefined);
       if (ctx.dryRun) await highlight(loc);
       const info = await loc.evaluate((el: HTMLElement) => {
         const hasPopup = (el.getAttribute('aria-haspopup') ?? 'false') !== 'false';
@@ -831,16 +855,32 @@ export async function executeStep(ctx: ExecContext, step: Step): Promise<string 
         }
       }
 
-      if (ctx.typing && v.text) {
-        await loc.click();
-        await loc.fill('');
-        await typeKeys(ctx, loc, v.text);
-      } else if (step.typeSlowly) {
-        await loc.click();
-        await loc.fill('');
-        await loc.pressSequentially(v.text, { delay: 45 });
-      } else {
-        await loc.fill(v.text);
+      const write = async () => {
+        if (ctx.typing && v.text) {
+          await loc.click();
+          await loc.fill('');
+          await typeKeys(ctx, loc, v.text);
+        } else if (step.typeSlowly) {
+          await loc.click();
+          await loc.fill('');
+          await loc.pressSequentially(v.text, { delay: 45 });
+        } else {
+          await loc.fill(v.text);
+        }
+      };
+      // check the text really is in the box: a page that is still starting up can wipe it (or the box is
+      // swapped for a new one), and the run must not go on to "Continue" with the field empty
+      for (let attempt = 1; ; attempt++) {
+        await write();
+        if (!v.text) break;
+        await sleep(attempt === 1 ? 350 : 800);
+        const got = await boxValue(loc);
+        if (got === null || sameText(got, v.text)) break;
+        if (attempt >= 3) {
+          throw new Error(`Element not filled: ${describeSelector(needSel())} - the text didn't stay in the box (${got ? 'it shows something else' : 'it stayed empty'}, tried 3 times)`);
+        }
+        if (ctx.signal?.aborted) throw new Error(ctx.signal.reason ?? 'Step interrupted');
+        await waitForPageReady(page, 5000, 1500).catch(() => {});
       }
       return step.field.toLowerCase().includes('password') ? '••••••' : v.text;
     }

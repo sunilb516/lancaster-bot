@@ -1,7 +1,13 @@
 import path from 'node:path';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { launchBrowser } from '../browser';
-import { CHOICE_FIELDS } from '../catalog';
+import { CHOICE_FIELDS, FIELD_TYPES, LEGACY_FIELD_TYPES } from '../catalog';
+
+/** "Email", "First name"… for messages (the recorded caption for fields of no known kind) */
+const fieldName = (s: Step) =>
+  (s.field !== 'none' && s.field !== 'static' ? [...FIELD_TYPES, ...LEGACY_FIELD_TYPES].find((f) => f.value === s.field)?.label.replace(/\s*\(.*\)$/, '') : undefined) ||
+  s.selector?.label?.trim() ||
+  'recorded';
 import { acceptTerms, clickContinue, logInInstead, updateJobInfo } from './recovery';
 import { blockHeavyResources, hitRotateUrl, lookupExit, parseProxyList, pickProxy, recentExitIps, type PwProxy } from '../proxy';
 import { batches, newId, SHOTS_DIR, usedFingerprints } from '../store';
@@ -88,6 +94,8 @@ export interface StartOptions {
   dataset?: { id: string; name: string };
   /** dry runs: keep the finished run's window open up to this long (until it's closed or Stop is pressed) */
   keepOpenMs?: number;
+  /** self-test only: the "wait longer for the page" time (normally 45 s or more) */
+  longWaitMs?: number;
   /** called after each real (non-dry) run that used a test-data row */
   onRecordDone?: (recordId: string, status: 'used' | 'failed', error: string | undefined, batchId: string) => void;
 }
@@ -609,7 +617,7 @@ export class BatchRunner {
     const fired = new Set<string>(); // rules that fired this run
     // steps after a click whose element didn't show up in time: 1 = waited longer, 2 = also clicked the button again
     const patience = new Map<number, number>();
-    const longWait = Math.max(config.stepTimeoutMs * 2, 45000);
+    const longWait = this.opts.longWaitMs ?? Math.max(config.stepTimeoutMs * 2, 45000);
     // after a "Service unavailable" / log-in recovery the run pauses for you when stuck instead of failing
     const recovering = () => rules.some((r) => fired.has(r.id) && (r.action === 'retry' || r.action === 'login'));
     const steps = flow.steps;
@@ -817,7 +825,7 @@ export class BatchRunner {
           //   only then the step fails
           const prev = steps[i - 1];
           const stage = patience.get(i) ?? 0;
-          if (!manualStep && stage < 2 && /^Element not found/.test((e as Error).message) && prev?.action === 'click' && !CHOICE_FIELDS.includes(prev.field)) {
+          if (!manualStep && stage < 2 && /^Element not (found|filled)/.test((e as Error).message) && prev?.action === 'click' && !CHOICE_FIELDS.includes(prev.field)) {
             patience.set(i, stage + 1);
             const label = prev.selector?.text?.trim() || 'the button';
             const secs = Math.round(longWait / 1000);
@@ -845,23 +853,34 @@ export class BatchRunner {
             readyUrl = page.url();
             continue; // same i → try this step again
           }
-          // a button that isn't there (e.g. "Join Now" on a page that's still loading): look once more with the
-          // longer wait; if it still isn't there the run stops here - the steps after it (email…) can't work without it
+          // a button or a field that isn't there (or won't keep its text), e.g. on a page that's still loading:
+          // look once more with the longer wait; still nothing → the run pauses for you here. It never goes
+          // on to the next step (Continue…) without it - those steps can't work without it.
           const btnText = step.selector?.text?.trim();
-          const btnMissing = !manualStep && step.action === 'click' && !!btnText && /^Element not found/.test((e as Error).message);
-          if (btnMissing && patience.has(i) && !this.isHeadless()) {
-            // still not there after the longer wait: pause for you (the run doesn't go on to the email step,
-            // and doesn't fail either) - click it yourself, then "Resume auto", or run / skip steps
-            const msg = `"${btnText}" not found on the page`;
-            push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: msg });
-            this.handOver(run, i, `${msg}. Click it in the browser yourself and press “Skip” then “Resume auto” - or fix the page and press “Resume auto” to look for it again.`, `${msg} - paused for you`);
-            patience.delete(i); // after "Resume auto" it gets the same two tries again
+          const isField = ['fill', 'select', 'check', 'uncheck'].includes(step.action);
+          const what = isField ? `the ${fieldName(step)} field` : `"${btnText}"`;
+          const missing =
+            !manualStep && !step.optional && /^Element not (found|filled)/.test((e as Error).message) && (isField || (step.action === 'click' && !!btnText));
+          if (missing && patience.has(i) && !this.isHeadless()) {
+            // still not there after the longer wait: pause for you (the run doesn't go on, and doesn't fail either)
+            const filled = /^Element not filled/.test((e as Error).message);
+            const msg = filled ? `${what} didn't keep the text` : `${what} not found on the page`;
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: `${msg} - ${(e as Error).message.split('\n')[0]}` });
+            this.handOver(
+              run,
+              i,
+              isField
+                ? `${msg[0].toUpperCase()}${msg.slice(1)}. Press “Resume auto” to look for it again, or fill it in the browser yourself and press “Skip” then “Resume auto”.`
+                : `${msg}. Click it in the browser yourself and press “Skip” then “Resume auto” - or fix the page and press “Resume auto” to look for it again.`,
+              `${msg} - paused for you`,
+            );
+            patience.delete(i); // after "Resume auto" it gets the same tries again
             continue;
           }
-          if (btnMissing && !patience.has(i)) {
+          if (missing && !patience.has(i)) {
             patience.set(i, 1);
-            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${btnText}" not found yet - waiting up to ${Math.round(longWait / 1000)}s more for the page` });
-            this.live(run, `Looking for "${btnText}"…`);
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `${what} not found yet - waiting up to ${Math.round(longWait / 1000)}s more for the page, then trying again` });
+            this.live(run, `Looking for ${what}…`);
             await orCut(waitForPageReady(page, longWait, 3000));
             const banner = await dismissConsentBanner(page);
             if (banner) push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `a cookie / consent banner was in the way - ${banner} it` });
