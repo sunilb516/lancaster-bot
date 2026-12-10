@@ -714,6 +714,7 @@ app.post('/api/tempmail', h(async (req) => {
   return { made: out.made.map(tm.publicAccount), error: out.error };
 }));
 app.post('/api/tempmail/check-all', h(() => tm.checkAll()));
+app.post('/api/tempmail/:id/used', h((req) => tm.publicAccount(tm.setInboxUsed(param(req, 'id'), !!req.body?.used))));
 app.get('/api/tempmail/:id/messages', h((req) => tm.messages(param(req, 'id'))));
 app.get('/api/tempmail/:id/messages/:mid', h((req) => tm.message(param(req, 'id'), param(req, 'mid'))));
 app.delete('/api/tempmail/:id', h((req) => tm.remove(param(req, 'id'), req.query.remote !== '0')));

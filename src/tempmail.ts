@@ -241,5 +241,51 @@ export async function remove(id: string, remote: boolean) {
   tempMails.remove(id);
 }
 
+// ---------- used / free inboxes (runs take their email from here) ----------
+
+/** the saved inbox with this address, if any */
+export const findInbox = (email: string) => {
+  const e = String(email ?? '').trim().toLowerCase();
+  return e ? tempMails.all().find((a) => a.address.toLowerCase() === e) : undefined;
+};
+
+/** inboxes a running run holds right now (so two runs never share one) */
+const claimed = new Set<string>();
+
+/**
+ * An unused inbox for a run: the oldest one that no successful run has used and no other run holds;
+ * a new one is made on mail.tm only when every saved inbox is used or taken.
+ */
+export async function claimInbox(): Promise<TempMailAccount> {
+  const free = tempMails
+    .all()
+    .filter((a) => !a.usedAt && !claimed.has(a.address.toLowerCase()))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+  const acc = free ?? (await createOne());
+  claimed.add(acc.address.toLowerCase());
+  return acc;
+}
+
+/** hold an address a run brings with it (test data / typed in), so a generated run doesn't pick it meanwhile */
+export const holdInbox = (email: string) => void (findInbox(email) && claimed.add(email.trim().toLowerCase()));
+export const releaseInbox = (email: string) => void claimed.delete(String(email ?? '').trim().toLowerCase());
+
+/** a run with this email succeeded: its inbox is used from now on. false when the email is no Temp mail inbox. */
+export function markInboxUsed(email: string, usedBy: string): boolean {
+  releaseInbox(email);
+  const a = findInbox(email);
+  if (!a) return false;
+  tempMails.upsert({ ...a, usedAt: new Date().toISOString(), usedBy });
+  return true;
+}
+
+/** "Mark unused" on the Temp mail tab */
+export function setInboxUsed(id: string, used: boolean) {
+  const a = getAcc(id);
+  const { usedAt, usedBy, ...rest } = a;
+  void usedAt, void usedBy;
+  return tempMails.upsert(used ? { ...rest, usedAt: new Date().toISOString(), usedBy: 'marked by you' } : rest);
+}
+
 /** What the screen sees: no token. */
 export const publicAccount = ({ token, ...a }: TempMailAccount) => a;

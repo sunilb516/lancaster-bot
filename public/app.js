@@ -579,7 +579,7 @@ function connectEvents() {
     if (pending) return;
     pending = setTimeout(async () => {
       pending = null;
-      await refreshRuns();
+      await Promise.all([refreshRuns(), loadTempMail().catch(() => {})]); // inboxes may have been marked used
       if (S.tab === 'runs' || S.tab === 'home') render();
       else renderNav();
     }, 600);
@@ -870,19 +870,21 @@ function manualFormHtml(v, errs, inboxes = []) {
   const txt = (k, label, extra = '', cls = '') => wrap(k, label, `<input data-mv="${k}" value="${esc(v[k] ?? '')}" ${extra}>`, cls);
   const sel = (k, label, list, blank) =>
     wrap(k, label, `<select data-mv="${k}"><option value="">${esc(blank)}</option>${list.map(([val, l]) => `<option value="${esc(val)}" ${String(v[k] ?? '') === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`);
+  // only unused inboxes are offered (a successful run marks its inbox used)
   const cur = String(v.email ?? '').trim().toLowerCase();
-  const known = inboxes.some((a) => a.address.toLowerCase() === cur);
-  const picker = `<label class="wide">Pick a Temp mail inbox
-      <select data-mv-inbox>
-        <option value="">${inboxes.length ? (known ? '' : '- choose an inbox -') : '- no inboxes yet -'}</option>
+  const picker = wrap(
+    'email',
+    'Email (an unused Temp mail inbox)',
+    `<select data-mv="email">
+        <option value="" ${cur ? '' : 'selected'}>${inboxes.length ? '- pick an inbox -' : '- no unused inboxes: make one below -'}</option>
         ${inboxes.map((a) => `<option value="${esc(a.address)}" ${a.address.toLowerCase() === cur ? 'selected' : ''}>${esc(a.address)}${a.count ? ` (${a.count} mail${a.count === 1 ? '' : 's'})` : ''}</option>`).join('')}
         <option value="__new">+ Make a new inbox</option>
-      </select></label>`;
-  const warn = cur && !known ? `<span class="mv-err">This address is not one of your Temp mail inboxes, so the verification code can't be read for it.</span>` : '';
-  return `<span>Typed into the form exactly as entered. Saved on this PC for your next test. The verification code is read from the email's Temp mail inbox (the code in the mail's <code>otp-code</code> box).</span>
+      </select>`,
+    'wide',
+  );
+  return `<span>Typed into the form exactly as entered. Saved on this PC for your next test. The verification code is read from the inbox (the code in the mail's <code>otp-code</code> box). If the run succeeds, the inbox is marked used and won't be offered again.</span>
     <div class="mv-grid">
       ${picker}
-      ${txt('email', 'Email', 'type="email" autocomplete="off"', 'wide')}${warn ? `<div class="wide">${warn}</div>` : ''}
       ${txt('firstName', 'First name')}${txt('lastName', 'Last name')}
     </div>
     <div class="mv-bar"><button type="button" class="btn ghost small" data-mv-random>${icon('refresh', 13)}Random names</button><span class="faint small">New random first and last name (the email stays).</span></div>`;
@@ -892,9 +894,10 @@ function manualFormHtml(v, errs, inboxes = []) {
 async function manualValuesForm(start, { confirmText, validateOnly = false }) {
   let v = start || (await api('GET', '/api/sample-record'));
   let errs = {};
-  let inboxes = await api('GET', '/api/tempmail').catch(() => []);
-  // a fresh form (no saved values): start with the newest inbox instead of a made-up address
-  if (!start && inboxes.length) v.email = inboxes[0].address;
+  let inboxes = (await api('GET', '/api/tempmail').catch(() => [])).filter((a) => !a.usedAt);
+  // the saved email is used up (or gone): start with the oldest unused inbox instead
+  const lc = (s) => String(s ?? '').trim().toLowerCase();
+  if (!inboxes.some((a) => lc(a.address) === lc(v.email))) v = { ...v, email: inboxes.at(-1)?.address ?? '' };
   for (;;) {
     const p = dialog({ title: 'Values for this test run', body: manualFormHtml(v, errs, inboxes), confirmText });
     const root = $('#modal');
@@ -917,23 +920,10 @@ async function manualValuesForm(start, { confirmText, validateOnly = false }) {
         })
         .catch((err) => toast(err.message, true));
     });
-    // picking an inbox fills the email; "+ Make a new inbox" creates one on Temp mail first
+    // "+ Make a new inbox" creates one on Temp mail and picks it
     dlg.addEventListener('change', (e) => {
-      if (e.target.dataset?.mv === 'email') {
-        v = read();
-        redraw();
-        return;
-      }
-      if (!e.target.matches('[data-mv-inbox]')) return;
-      const pick = e.target.value;
-      if (pick !== '__new') {
-        if (pick) {
-          v = { ...read(), email: pick };
-          errs = {};
-          redraw();
-        }
-        return;
-      }
+      if (e.target.dataset?.mv !== 'email' || e.target.value !== '__new') return;
+      const before = v.email;
       e.target.disabled = true;
       api('POST', '/api/tempmail', { count: 1 })
         .then(({ made }) => {
@@ -946,6 +936,7 @@ async function manualValuesForm(start, { confirmText, validateOnly = false }) {
         })
         .catch((err) => {
           toast(err.message, true);
+          v = { ...read(), email: before };
           redraw();
         });
     });
@@ -1420,17 +1411,8 @@ function datasetInfo(c) {
 }
 
 function generatedDataFields(c, d, cat) {
-  const src = d.emailSource || 'tempmail';
-  return `<div class="grid3">
-      ${sel('data.emailSource', 'Email', [['tempmail', 'New Temp mail inbox per run'], ['pattern', 'Made-up address (pattern @ domain)']])}
-      ${src === 'pattern' ? inp('data.emailDomain', 'Email domain', 'text', 'placeholder="example.com"') : ''}
-      ${src === 'pattern' ? inp('data.emailPattern', 'Email pattern', 'text', 'title="Tokens: {first} {last} {f} {l} {rand} {n}"') : ''}
-    </div>
-    ${
-      src === 'tempmail'
-        ? `<p class="muted small">Each run gets a fresh inbox from mail.tm (also listed on the <b>Temp mail</b> tab). The verification code step reads the code from it. First and last names are random.</p>`
-        : `<p class="muted small">Made-up addresses can't receive the verification code, so the code step will fail. Use this only for flows without a code step. Tokens: <code>{first}</code> <code>{last}</code> <code>{f}</code> <code>{l}</code> <code>{rand}</code> <code>{n}</code>, e.g. <code>{first}.{last}.{rand}</code> → jane.doe.k3x9q@${esc(d.emailDomain || 'example.com')}</p>`
-    }
+  const free = (S.tm.list || []).filter((a) => !a.usedAt).length;
+  return `<p class="muted small"><b>Email:</b> each run takes an unused inbox from the <b>Temp mail</b> tab (${plural(free, 'unused inbox', 'unused inboxes')} right now; a new one is made only when none is left) and reads the verification code from it. A run that succeeds (dry or real) marks its inbox used; after a failed run the inbox stays free for the next one. First and last names are random.</p>
     <div>${btn('previewData', S.preview ? 'Regenerate sample' : 'Preview sample data', { cls: 'small', ic: 'refresh' })}</div>`;
 }
 
@@ -1458,7 +1440,7 @@ function previewTable() {
     `<div class="tablewrap"><table class="runs"><thead><tr><th>Email</th><th>First name</th><th>Last name</th></tr></thead><tbody>
     ${p.identities
       .map(
-        (i) => `<tr><td>${(S.config?.data?.emailSource || 'tempmail') === 'tempmail' ? '<span class="muted">new Temp mail inbox</span>' : esc(i.email)}</td><td>${esc(i.firstName)}</td><td>${esc(i.lastName)}</td></tr>`,
+        (i) => `<tr><td><span class="muted">an unused Temp mail inbox</span></td><td>${esc(i.firstName)}</td><td>${esc(i.lastName)}</td></tr>`,
       )
       .join('')}
     </tbody></table></div>`,
@@ -1838,7 +1820,7 @@ function dsEditor() {
           ${btn('dsAddRows', 'Add row', { cls: 'small', ic: 'plus', attrs: 'data-n="1"' })}
           ${btn('dsAddRows', 'Add 10', { cls: 'small ghost', attrs: 'data-n="10"' })}
           <span class="vsep"></span>
-          ${btn('dsAddInboxes', 'Add Temp mail inboxes', { cls: 'small ghost', ic: 'mail', title: 'A row (with random names) for every Temp mail inbox that is not in this set yet' })}
+          ${btn('dsAddInboxes', 'Add Temp mail inboxes', { cls: 'small ghost', ic: 'mail', title: 'A row (with random names) for every unused Temp mail inbox that is not in this set yet' })}
           ${btn('dsResetAll', 'Mark all unused', { cls: 'small ghost', ic: 'refresh', title: 'Let runs use used and failed rows again' })}
         </div>
         <div class="row">
@@ -1857,7 +1839,7 @@ function dsEditor() {
           : `<div class="panel">${empty('table', 'No rows yet', 'Add a row to type one in, or import an Excel or CSV file. Columns are matched by name.', `${btn('dsAddRows', 'Add row', { cls: 'primary', ic: 'plus', attrs: 'data-n="1"' })}${btn('saveExport', 'Template', { ic: 'download', attrs: 'data-url="/api/datasets/template.xlsx"' })}`, true)}</div>`
       }
       <details class="disclosure" style="margin-top:14px"><summary>${icon('chevR', 14)}Format rules</summary>
-        <div class="disclosure-body note">${icon('info', 16)}<span>Each row is one sign-up: <b>email</b>, <b>first name</b> and <b>last name</b>. The verification code is read from the email's inbox, so use addresses from the <b>Temp mail</b> tab (<b>Add Temp mail inboxes</b> does that for you). Rows with errors are skipped by runs.</span></div>
+        <div class="disclosure-body note">${icon('info', 16)}<span>Each row is one sign-up: <b>email</b>, <b>first name</b> and <b>last name</b>. The email is picked from your unused <b>Temp mail</b> inboxes (<b>Add Temp mail inboxes</b> adds a row for each), because the verification code is read from it. A successful run marks the inbox used, and used inboxes are no longer offered. Rows with errors are skipped by runs.</span></div>
       </details>
     </div>`;
 }
@@ -1873,10 +1855,19 @@ function dsRow(i) {
     <td class="sel"><input type="checkbox" data-dssel="${esc(r.id)}" ${dsSel().has(r.id) ? 'checked' : ''} aria-label="Select row ${i + 1}"></td>
     <td class="num">${i + 1}</td>
     <td title="${esc(statusTitle)}">${pill(r.status)}</td>
-    ${txt('email', 'type="email" class="w-email"')}
+    ${cell('email', dsInboxSelect(r))}
     ${txt('firstName')}${txt('lastName')}
     <td class="ops"><span class="row-actions">${r.status !== 'new' ? iconBtn('dsResetRow', 'refresh', 'Mark unused so a run can use it again', 'ghost tiny') : ''}${r.status !== 'used' ? iconBtn('dsUsedRow', 'check', 'Mark used so runs skip it', 'ghost tiny') : ''}${iconBtn('dsDupRow', 'copy', 'Duplicate row', 'ghost tiny')}${iconBtn('dsDelRow', 'trash', 'Delete row', 'ghost tiny danger')}</span></td>
   </tr>`;
+}
+
+/** a row's email: its own address, or one of the unused Temp mail inboxes that no other row of this set has */
+function dsInboxSelect(r) {
+  const cur = String(r.email || '').trim().toLowerCase();
+  const taken = new Set(S.ds.records.filter((x) => x !== r).map((x) => String(x.email || '').trim().toLowerCase()));
+  const free = (S.tm.list || []).filter((a) => !a.usedAt && !taken.has(a.address.toLowerCase()) && a.address.toLowerCase() !== cur);
+  const own = cur ? `<option value="${esc(r.email)}" selected>${esc(r.email)}</option>` : '<option value="" selected>- pick an inbox -</option>';
+  return `<select data-f="email" class="w-email">${own}${free.map((a) => `<option value="${esc(a.address)}">${esc(a.address)}</option>`).join('')}</select>`;
 }
 
 /** ids of the rows ticked in the test-data grid (cleared when another set is opened) */
@@ -2006,6 +1997,10 @@ function onDsEdit(el) {
   const i = Number(el.closest('tr').dataset.ri);
   const r = S.ds.records[i];
   r[el.dataset.f] = el.value;
+  if (el.dataset.f === 'email') {
+    markDsDirty();
+    return render(); // the other rows' inbox lists change
+  }
   if (el.dataset.f === 'jobStatus') {
     if (el.value !== 'Employed') Object.assign(r, { jobIndustry: '', jobTitle: '' });
     markDsDirty();
@@ -2016,7 +2011,7 @@ function onDsEdit(el) {
 
 async function openDataset(id, force = false) {
   if (!force && S.dsDirty && S.ds?.id !== id && !(await ask('Discard unsaved changes?', 'Your edits to this test data have not been saved.', { confirmText: 'Discard', danger: true }))) return false;
-  S.ds = await api('GET', `/api/datasets/${id}`);
+  [S.ds] = await Promise.all([api('GET', `/api/datasets/${id}`), loadTempMail().catch(() => {})]);
   S.dsDirty = false;
   S.dsPage = 0;
   S.dsImportInfo = '';
@@ -2418,10 +2413,11 @@ const ACT = {
     $('input', first || document.body)?.focus();
   },
   dsAddInboxes: async () => {
-    const inboxes = await api('GET', '/api/tempmail');
+    const inboxes = await loadTempMail();
     const have = new Set(S.ds.records.map((r) => r.email.trim().toLowerCase()));
-    const fresh = inboxes.filter((a) => !have.has(a.address.toLowerCase()));
-    if (!fresh.length) return toast(inboxes.length ? 'Every Temp mail inbox is already in this set' : 'No Temp mail inboxes yet - make some on the Temp mail tab', !inboxes.length);
+    const unused = inboxes.filter((a) => !a.usedAt);
+    const fresh = unused.filter((a) => !have.has(a.address.toLowerCase()));
+    if (!fresh.length) return toast(unused.length ? 'Every unused Temp mail inbox is already in this set' : 'No unused Temp mail inboxes - make some on the Temp mail tab', true);
     for (const a of fresh) {
       const p = await api('GET', '/api/sample-record');
       S.ds.records.push({ ...newRecord(), email: a.address, firstName: p.firstName, lastName: p.lastName });
@@ -3193,8 +3189,8 @@ function viewTempMail() {
         ? shown
             .map(
               (a) => `<button class="li ${t.sel === a.id ? 'sel' : ''}" data-act="tmOpen" data-id="${esc(a.id)}">
-          <span class="li-title mono" style="font-size:12.5px">${esc(a.address)}</span><span class="li-side">${a.unseen ? `<span class="pill running">${a.unseen} new</span>` : a.count ? esc(a.count) : ''}</span>
-          <span class="li-meta">Made ${ago(a.createdAt)}${a.lastChecked ? ` · checked ${ago(a.lastChecked)}` : ''}</span></button>`,
+          <span class="li-title mono" style="font-size:12.5px">${esc(a.address)}</span><span class="li-side">${a.usedAt ? '<span class="pill">used</span> ' : ''}${a.unseen ? `<span class="pill running">${a.unseen} new</span>` : a.count ? esc(a.count) : ''}</span>
+          <span class="li-meta">${a.usedAt ? `Used ${ago(a.usedAt)} · ` : ''}Made ${ago(a.createdAt)}${a.lastChecked ? ` · checked ${ago(a.lastChecked)}` : ''}</span></button>`,
             )
             .join('')
         : `<p class="muted small" style="padding:4px 10px">${t.list.length ? 'No address matches.' : 'No inboxes yet.'}</p>`
@@ -3214,9 +3210,10 @@ function viewTempMail() {
     const head = `<div class="detail-head">
         <div class="dh-main">
           <div class="row" style="gap:6px;flex-wrap:nowrap"><b class="mono" style="font-size:15px;overflow:hidden;text-overflow:ellipsis">${esc(a.address)}</b>${iconBtn('tmCopy', 'copy', 'Copy address', 'ghost small', `data-text="${esc(a.address)}"`)}</div>
-          <div class="dh-meta"><span>Password <span class="mono">${esc(a.password)}</span></span>${iconBtn('tmCopy', 'copy', 'Copy password', 'ghost small', `data-text="${esc(a.password)}"`)}<span class="dot-sep">Made ${ago(a.createdAt)}</span></div>
+          <div class="dh-meta"><span>Password <span class="mono">${esc(a.password)}</span></span>${iconBtn('tmCopy', 'copy', 'Copy password', 'ghost small', `data-text="${esc(a.password)}"`)}<span class="dot-sep">Made ${ago(a.createdAt)}</span><span class="dot-sep">${a.usedAt ? `Used by <b>${esc(a.usedBy || 'a run')}</b> ${ago(a.usedAt)}` : 'Unused: the next run can take it'}</span></div>
         </div>
         <div class="dh-actions">
+          ${btn('tmUsed', a.usedAt ? 'Mark unused' : 'Mark used', { cls: 'small ghost', ic: a.usedAt ? 'refresh' : 'check', attrs: `data-id="${esc(a.id)}" data-used="${a.usedAt ? '' : '1'}"`, title: a.usedAt ? 'Let runs and pickers use this inbox again' : 'Runs and pickers skip it from now on' })}
           <label class="flag small" title="Check this inbox every 8 seconds"><input type="checkbox" data-tm="auto" ${t.auto ? 'checked' : ''}> Auto-refresh</label>
           ${btn('tmRefresh', 'Refresh', { cls: 'small', ic: 'refresh' })}
           ${iconBtn('tmDel', 'trash', 'Delete this inbox', 'ghost small danger', `data-id="${esc(a.id)}"`)}
@@ -3244,6 +3241,12 @@ function viewTempMail() {
 }
 
 Object.assign(ACT, {
+  tmUsed: async (el) => {
+    const a = await api('POST', `/api/tempmail/${el.dataset.id}/used`, { used: !!el.dataset.used });
+    S.tm.list = S.tm.list.map((x) => (x.id === a.id ? a : x));
+    render();
+    toast(a.usedAt ? 'Marked used: runs skip this inbox' : 'Marked unused: runs can take this inbox again');
+  },
   tmCreate: async () => {
     const count = Math.floor(Number(S.tm.count));
     if (!(count >= 1 && count <= 200)) throw new Error('How many: 1 to 200');

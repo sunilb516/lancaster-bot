@@ -59,17 +59,16 @@ import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismis
 import { nextFingerprint } from './fingerprint';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
 import { waitForOtp } from '../otp';
-import { createOne as newTempInbox } from '../tempmail';
+import { claimInbox, holdInbox, markInboxUsed, releaseInbox } from '../tempmail';
 
-/** a new Temp mail (mail.tm) inbox for this run's email, so its verification code can be read */
+/** the run's email: an unused inbox from the Temp mail tab (a new one only when none is left), so its code can be read */
 async function tempInbox() {
   try {
-    return (await newTempInbox()).address;
+    return (await claimInbox()).address;
   } catch (e) {
-    throw new Error(`Couldn't make a Temp mail inbox for this run: ${(e as Error).message}`);
+    throw new Error(`No unused Temp mail inbox left and a new one couldn't be made: ${(e as Error).message}`);
   }
 }
-const usesTempMail = (data: DataSettings) => (data.emailSource ?? 'tempmail') === 'tempmail';
 
 export type Emit = (type: string, data: unknown) => void;
 
@@ -557,11 +556,12 @@ export class BatchRunner {
     run.status = 'running';
     run.startedAt = new Date().toISOString();
     const record = this.opts.records?.[run.index];
-    let needInbox = false; // a new Temp mail inbox is made at the start of the run (below)
+    let needInbox = false; // the run takes an unused Temp mail inbox at its start (below)
     if (!again || !run.identity) {
       run.identity = record ? recordToIdentity(record, data, run.index) : generateIdentity(data, run.index);
       run.recordId = record?.id;
-      needInbox = !record && usesTempMail(data) && flow.steps.some((s) => s.field === 'otp');
+      needInbox = !record;
+      if (record) holdInbox(record.email);
       run.fingerprint = nextFingerprint(used, { headed: dryRun || !config.headless });
     } else {
       // start over: nothing of the attempt before counts against this one
@@ -658,7 +658,7 @@ export class BatchRunner {
 
     try {
       if (needInbox) {
-        this.live(run, 'Making a Temp mail inbox for this run…');
+        this.live(run, 'Taking an unused Temp mail inbox for this run…');
         run.identity!.email = await tempInbox();
         this.log(`Run #${run.index + 1}: email ${run.identity!.email} (Temp mail inbox)`, run.index);
         this.save();
@@ -1000,7 +1000,11 @@ export class BatchRunner {
             }
             const before = hit.regenerate.map((f) => `${f}`).join(', ');
             regenerateFields(run.identity, hit.regenerate, data, run.index);
-            if (hit.regenerate.includes('email') && usesTempMail(data) && steps.some((s) => s.field === 'otp')) run.identity.email = await tempInbox();
+            if (hit.regenerate.includes('email')) {
+              const old = run.identity.email;
+              run.identity.email = await tempInbox();
+              releaseInbox(old); // not used by a successful run: free for another one
+            }
             push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${hit.name}" → regenerated ${before}, retry ${n}/${hit.maxRetries}` });
             this.log(`Run #${run.index + 1}: rule "${hit.name}" → new ${before}: ${run.identity.email}`, run.index);
             // re-fill every earlier step that uses a regenerated field, then repeat this submit
@@ -1234,6 +1238,10 @@ export class BatchRunner {
       }
       this.save(true);
       if (run.status !== 'failed') this.log(`Run #${run.index + 1}: ${run.status}`, run.index);
+      // a successful run (dry or real) uses up its Temp mail inbox; after a failure the inbox stays free
+      if (run.status === 'success' || run.status === 'dry-run-ok') {
+        if (markInboxUsed(run.identity!.email, `${this.batch.configName} #${run.index + 1}`)) this.log(`Run #${run.index + 1}: Temp mail inbox ${run.identity!.email} marked used`, run.index);
+      } else releaseInbox(run.identity!.email);
       if (record && !dryRun && (run.status === 'success' || run.status === 'failed')) {
         try {
           this.opts.onRecordDone?.(record.id, run.status === 'success' ? 'used' : 'failed', run.error, this.batch.id);

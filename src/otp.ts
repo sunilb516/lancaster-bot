@@ -15,6 +15,9 @@ export function codeInMail(m: { subject?: string; text?: string; html?: string }
 export type OtpSource = (email: string, since: number) => Promise<string | null>;
 let override: OtpSource | null = null;
 export const setOtpSource = (fn: OtpSource | null) => void (override = fn);
+/** self-test only: wait at most this long for a code */
+let waitCap: number | null = null;
+export const setOtpWaitForTest = (ms: number | null) => void (waitCap = ms);
 
 /** The code in a mail: prefer one with `digits` digits (default 6), else any 4-8 digit number that isn't a year. */
 export function pickCode(text: string, digits = 6): string | null {
@@ -28,7 +31,7 @@ async function fromTempMail(email: string, since: number, digits: number): Promi
   const acc = tempMails.all().find((a) => a.address.toLowerCase() === email.trim().toLowerCase());
   if (!acc)
     throw new Error(
-      `Can't read the verification code: ${email} is not a Temp mail inbox. In Bot setup set Email to "New Temp mail inbox per run", or use addresses made on the Temp mail tab.`,
+      `Can't read the verification code: ${email} is not a Temp mail inbox. Use an inbox from the Temp mail tab.`,
     );
   const list = (await tm.messages(acc.id)).filter((m) => Date.parse(m.createdAt) >= since - SLACK_MS).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   for (const m of list) {
@@ -49,7 +52,7 @@ export interface OtpWait {
 
 /** Wait for the verification code sent to `email` (checks every 3 s, up to 2 minutes by default). */
 export async function waitForOtp(email: string, o: OtpWait): Promise<string> {
-  const timeoutMs = o.timeoutMs ?? 120_000;
+  const timeoutMs = waitCap ?? o.timeoutMs ?? 120_000;
   const digits = o.digits && o.digits > 0 ? o.digits : 6;
   const deadline = Date.now() + timeoutMs;
   o.say?.(`waiting for the verification code sent to ${email}…`);

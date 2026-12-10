@@ -429,4 +429,8 @@ export interface TempMailAccount {
   lastChecked?: string;
   count?: number;
   unseen?: number;
+  /** set when a run (dry or real) that used this inbox succeeded: runs and pickers skip it from then on */
+  usedAt?: string;
+  /** which run used it, e.g. "Flow test (dry run) #1" */
+  usedBy?: string;
 }

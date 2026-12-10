@@ -34,6 +34,14 @@ const mock = await startMockSite();
 const site = store.sites.upsert({ id: 'mock', name: 'Mock staging', url: mock.url });
 // codes come from the mock's "mailbox" instead of a Temp mail inbox
 otp.setOtpSource(async (email, since) => mock.codeFor(email, since));
+// saved "Temp mail inboxes" (fake, never sent to mail.tm): runs take their email from these
+const inbox = (address: string, n: number) =>
+  store.tempMails.upsert({ id: `tm-${address}`, address, password: 'x', token: 'x', createdAt: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString() });
+for (let n = 1; n <= 14; n++) inbox(`inbox${String(n).padStart(2, '0')}@qa.example.com`, n);
+inbox('alice.sheet@qa.example.com', 50);
+inbox('bob.sheet@qa.example.com', 51);
+const usedAt = (email: string) => store.tempMails.all().find((a) => a.address === email)?.usedAt;
+const isInbox = (email: string) => store.tempMails.all().some((a) => a.address === email);
 
 // ---------- 0. edge-case rules: none built in, old defaults removed ----------
 console.log('\n0) Edge-case rules');
@@ -92,7 +100,7 @@ const baseCfg = {
   stepTimeoutMs: 8000,
   browserChannel: 'chromium' as const,
   success: { kind: 'urlContains' as const, value: '/welcome', timeoutMs: 8000 },
-  data: { ...store.defaultDataSettings(), emailSource: 'pattern' as const, emailDomain: 'qa.example.com' },
+  data: store.defaultDataSettings(),
   pacing: { enabled: false, stepMinMs: 0, stepMaxMs: 0, typeMinMs: 0, typeMaxMs: 0 },
 };
 
@@ -107,6 +115,8 @@ check(mock.verified.has(dEmail) && dr.identity?.otp === mock.codeFor(dEmail, 0),
 check(mock.progress.get(dEmail)?.screen === 4 && mock.progress.get(dEmail)?.lookingFor === 'find', 'went through "Find a pet" to the Account details screen');
 check(dr.log.some((l) => l.status === 'would-submit'), 'dry run stopped before "Create my account"');
 check(mock.registered.length === 0, 'dry run created no account');
+check(dEmail === 'inbox01@qa.example.com', `email taken from the saved Temp mail inboxes, oldest unused first (${dEmail})`);
+check(!!usedAt(dEmail), 'successful dry run → its inbox is marked used');
 
 // ---------- 3. real batch ----------
 console.log('\n3) Batch of 4 (2 at a time)');
@@ -114,6 +124,11 @@ const batch = new BatchRunner({ flow, site, rules: store.rules.all(), config: { 
 await batch.start();
 for (const r of batch.batch.runs) console.log(`   #${r.index + 1} ${r.status.padEnd(8)} ${r.identity?.email}  code ${r.identity?.otp}  ${r.identity?.firstName} ${r.identity?.lastName}${r.error ? `  ERR: ${r.error}` : ''}`);
 check(batch.batch.runs.every((r) => r.status === 'success'), 'all 4 runs succeeded');
+{
+  const emails = batch.batch.runs.map((r) => r.identity!.email);
+  check(new Set(emails).size === 4 && emails.every(isInbox) && !emails.includes(dEmail), 'each run took a different unused inbox (not the used one)');
+  check(emails.every((e) => !!usedAt(e)), 'all 4 inboxes marked used');
+}
 check(mock.registered.length === 4 && new Set(mock.registered.map((r) => r.email)).size === 4, `site registered ${mock.registered.length} accounts with different emails`);
 check(mock.registered.every((r) => r.lookingFor === 'find'), 'every account chose "Find a pet"');
 check(
@@ -139,11 +154,14 @@ await still.start();
 check(still.batch.runs[0].status === 'success', `boxes that don't move on by themselves are filled one by one → ${still.batch.runs[0].status}${still.batch.runs[0].error ? ` (${still.batch.runs[0].error})` : ''}`);
 mock.setAdvance(true);
 {
-  otp.setOtpSource(null); // the real source: Temp mail inboxes
-  const fake = new BatchRunner({ flow, site, rules: store.rules.all(), config: baseCfg, dryRun: false }, quiet);
-  await fake.start();
-  const r = fake.batch.runs[0];
-  check(r.status === 'failed' && /not a Temp mail inbox/.test(r.error ?? ''), `made-up address → clear "not a Temp mail inbox" error (${(r.error ?? '').slice(0, 80)}…)`);
+  // the code never comes: the run fails and its inbox stays unused
+  otp.setOtpSource(async () => null);
+  const noCode = new BatchRunner({ flow, site, rules: store.rules.all(), config: { ...baseCfg, stepTimeoutMs: 1500 }, dryRun: false }, quiet);
+  otp.setOtpWaitForTest(3000);
+  await noCode.start();
+  otp.setOtpWaitForTest(null);
+  const r = noCode.batch.runs[0];
+  check(r.status === 'failed' && isInbox(r.identity!.email) && !usedAt(r.identity!.email), `failed run → its inbox (${r.identity!.email}) is NOT marked used`);
   otp.setOtpSource(async (email, since) => mock.codeFor(email, since));
 }
 
@@ -162,6 +180,11 @@ const imported = await ds.importFile('people.xlsx', Buffer.from(await wb.xlsx.wr
 check(imported.records.length === 3 && imported.mapped.length === 3 && imported.ignored.includes('Notes'), `imported ${imported.records.length} rows, ${imported.mapped.length} columns matched by name`);
 const errs = ds.validateRecords(imported.records);
 check(Object.keys(errs).length === 1 && !!errs[imported.records[2].id]?.email && !!errs[imported.records[2].id]?.lastName, 'bad row flagged (email, missing last name)');
+{
+  const row = (email: string) => ds.validateRecord(ds.normalizeRecord({ email, firstName: 'A', lastName: 'B' })).email ?? '';
+  check(/not one of your temp mail/i.test(row('someone@qa.example.com')), 'test data: an address that is no Temp mail inbox is flagged');
+  check(/already used/i.test(row(dEmail)), 'test data: a used Temp mail inbox is flagged');
+}
 const now = new Date().toISOString();
 const set = store.datasets.save({ id: 'people', name: 'People sheet', records: imported.records, createdAt: now, updatedAt: now });
 const ready = ds.eligibleRecords(set);
@@ -182,6 +205,8 @@ const after = store.datasets.get(set.id)!;
 check(dsBatch.batch.runs.length === 2 && dsBatch.batch.runs.every((r) => r.status === 'success'), `2 valid rows ran (${dsBatch.batch.runs.map((r) => r.status).join(', ')})`);
 check(mock.registered.some((r) => r.email === 'alice.sheet@qa.example.com' && r.firstName === 'Alice' && r.lastName === 'Sheet'), 'site got the exact email and names from the sheet');
 check(after.records.filter((r) => r.status === 'used').length === 2 && after.records[2].status === 'new', 'rows marked used; the bad row was skipped');
+check(!!usedAt('alice.sheet@qa.example.com') && !!usedAt('bob.sheet@qa.example.com'), "the rows' Temp mail inboxes marked used too");
+check(!ds.validateRecords(after.records)[after.records[0].id], 'a used row keeps no error for its used inbox');
 const round = await ds.importFile('export.xlsx', await ds.exportXlsx(after));
 check(round.records.length === 3 && round.records.map((r) => r.status).join() === after.records.map((r) => r.status).join(), 'Excel export → import keeps rows and statuses');
 
@@ -214,6 +239,7 @@ console.log('\n6) Manual control of a running iteration');
   r2.control(0, { cmd: 'finish', result: 'failed' });
   await done2;
   check(run2.status === 'failed' && run2.error === 'Marked as failed by you', 'finish by hand → marked failed');
+  check(!usedAt(run2.identity!.email) && !!usedAt(run.identity!.email), 'inbox of the failed run stays unused; the successful one is used');
 }
 
 mock.close();
