@@ -1,4 +1,4 @@
-import type { Frame, Locator, Page } from 'playwright';
+import type { BrowserContext, Frame, Locator, Page } from 'playwright';
 import { CHOICE_FIELDS } from '../catalog';
 import type { Identity, PageDiag, PageField, Rule, SelectorSet, Step } from '../types';
 import { valueFor } from './identity';
@@ -968,6 +968,54 @@ export async function detectRule(
     if (Date.now() > deadline) return stopIf?.() ?? null;
     await sleep(250);
   }
+}
+
+/** a rule's text as a regular expression: "/…/flags" as written, plain text case-insensitive (like getByText) */
+export function ruleRegex(r: Rule): { src: string; flags: string } {
+  const m = r.detect.value.match(/^\/(.+)\/([a-z]*)$/s);
+  if (m) return { src: m[1], flags: m[2].replace(/[gy]/g, '') };
+  return { src: r.detect.value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), flags: 'i' };
+}
+
+/**
+ * Toasts that show for a moment only ("Welcome back", "Your account has been put on hold…"): every page of the
+ * run watches for new text itself and reports a text rule the moment its text appears - even if it is gone again
+ * before the run looks at the page, or the site moves to another page straight after.
+ */
+export async function installFlashCatcher(c: BrowserContext, rules: Rule[], onSeen: (id: string) => void) {
+  const pats = rules.filter((r) => r.detect.kind === 'text' && r.detect.value.trim()).map((r) => ({ id: r.id, ...ruleRegex(r) }));
+  if (!pats.length) return;
+  await c.exposeBinding('__lhSeen', (_src, id: unknown) => onSeen(String(id)));
+  // plain-text script: build tools can't rewrite it (see collectPageDiag)
+  await c.addInitScript(`(() => {
+    const pats = ${JSON.stringify(pats)}.map((p) => { try { return { id: p.id, re: new RegExp(p.src, p.flags) }; } catch (e) { return null; } }).filter(Boolean);
+    const sent = new Set();
+    const TOASTY = '[role=alert],[role=status],[aria-live],[class*=toast],[class*=Toast],[class*=notif],[class*=Notif],[class*=snack],[class*=alert],[class*=message]';
+    // cheap first (textContent, no layout); only a match is checked for being on screen
+    const test = (el, deep) => {
+      if (sent.size >= pats.length || !el || el.nodeType !== 1) return;
+      const raw = el.textContent || '';
+      if (!raw.trim()) return;
+      if (raw.length > 3000) { if (deep) el.querySelectorAll(TOASTY).forEach((x) => test(x, false)); return; }
+      const t = raw.replace(/\\s+/g, ' ').trim();
+      for (const p of pats) {
+        if (sent.has(p.id) || !p.re.test(t) || !el.getClientRects().length) continue;
+        sent.add(p.id);
+        try { window.__lhSeen(p.id); } catch (e) {}
+      }
+    };
+    const start = () => {
+      new MutationObserver((ms) => {
+        for (const m of ms) {
+          if (m.type === 'characterData') test(m.target.parentElement, false);
+          else if (m.type === 'attributes') test(m.target, false); // a toast that was already there is shown
+          else m.addedNodes.forEach((n) => test(n.nodeType === 3 ? n.parentElement : n, true));
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'] });
+      if (document.body) test(document.body, true);
+    };
+    if (document.documentElement) start(); else document.addEventListener('DOMContentLoaded', start);
+  })();`);
 }
 
 /** One look at the page (and its frames): the first of these rules whose text / element is visible right now. */

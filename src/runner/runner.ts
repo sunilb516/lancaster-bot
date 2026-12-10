@@ -48,7 +48,14 @@ export function finalSubmitIndex(steps: Step[]) {
 
 const between = (min: number, max: number) => Math.round(min + Math.random() * Math.max(0, max - min));
 /** a "fail the run" rule fired: the run ends as failed right away (never handed over), the batch carries on */
-class RuleFailure extends Error {}
+class RuleFailure extends Error {
+  constructor(
+    message: string,
+    readonly rule?: Rule,
+  ) {
+    super(message);
+  }
+}
 /** "Restart run" from the live panel: ends this attempt; the run starts over in a fresh browser. */
 class RestartRun extends Error {
   constructor(
@@ -60,7 +67,8 @@ class RestartRun extends Error {
 }
 /** "Join Now" clicked twice and the "Join" pop-up never opened: the run starts over (same proxy) up to this many times */
 const MAX_JOIN_RESTARTS = 3;
-const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`);
+const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`, r);
+import { installFlashCatcher } from './executor';
 import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismissConsentBanner, executeStep, handleProvinceGate, isEndRule, JOIN_BUTTON, PROVINCE_GATE_CHOICE, waitForJoinOpened, matchRuleNow, waitForPageReady, watchNetwork, type StepSignal } from './executor';
 import { nextFingerprint } from './fingerprint';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
@@ -423,7 +431,7 @@ export class BatchRunner {
    * second before the site jumps to its log-in page. Look for every "fail the run" rule a few times a
    * second for the whole run, so the step checks don't have to be looking at that exact moment.
    */
-  private watchForFailText(page: Page, rules: Rule[], fired: Set<string>, onHit: (r: Rule) => void) {
+  private watchForFailText(page: Page, rules: Rule[], fired: Set<string>, onHit: (r: Rule) => void, flashed?: Map<string, number>) {
     let on = true;
     void (async () => {
       while (on && !this.stopped) {
@@ -431,7 +439,8 @@ export class BatchRunner {
         if (!on) break;
         const active = rules.filter((r) => r.enabled && r.action === 'fail' && (!r.onlyAfter || fired.has(r.onlyAfter)));
         if (!active.length) continue;
-        const hit = await matchRuleNow(page, active).catch(() => null);
+        // a toast already gone again was still caught by the page itself (installFlashCatcher)
+        const hit = active.find((r) => flashed?.has(r.id)) ?? (await matchRuleNow(page, active).catch(() => null));
         if (hit && on) {
           onHit(hit);
           break;
@@ -580,6 +589,10 @@ export class BatchRunner {
     this.log(`Run #${run.index + 1}: ${again ? 'restarting - ' : ''}${run.identity.email} | ${run.identity.firstName} ${run.identity.lastName} | ${run.fingerprint!.key}`, run.index);
 
     const fp = run.fingerprint!;
+    // texts of "fail" / "success" rules seen on any page of this run, even for a moment (rule id → when)
+    const flashed = new Map<string, number>();
+    const flashRules = rules.filter((r) => r.enabled && (r.action === 'fail' || r.action === 'success'));
+    let burntBy: Rule | undefined; // failed by a rule that uses up the inbox anyway ("account put on hold")
     const proxyCfg = this.opts.network === 'proxy' ? this.opts.proxy : undefined;
     let context: BrowserContext | undefined;
     let openedPage: Page | undefined;
@@ -601,6 +614,12 @@ export class BatchRunner {
       const c = await Promise.race([creating, this.stopSignal.then((): never => { throw new Error('Stopped'); })]);
       this.contexts.add(c);
       context = c;
+      await installFlashCatcher(c, flashRules, (id) => {
+        if (flashed.has(id)) return;
+        flashed.set(id, Date.now());
+        const r = flashRules.find((x) => x.id === id);
+        if (r) this.log(`Run #${run.index + 1}: "${r.name}" seen on the page`, run.index);
+      }).catch(() => {});
       if (this.stopped) throw new Error('Stopped'); // Stop came in while the context was being created
       if (proxy && proxyCfg?.saveData) await blockHeavyResources(c, () => blocked++);
       // Playwright quirk: if the context is closed (Stop) while newPage() is opening the tab,
@@ -709,7 +728,7 @@ export class BatchRunner {
         this.log(`Run #${run.index + 1}: "${r.name}" seen on the page`, run.index);
         if (stepSignal) Object.assign(stepSignal, { aborted: true, reason: `Rule "${r.name}" triggered` });
         this.ctlFor(run.index).wake?.(); // waiting for you in manual mode → end the run
-      });
+      }, flashed);
       const failNow = () => failSeen;
 
       for (;;) {
@@ -1093,7 +1112,9 @@ export class BatchRunner {
           }
           this.live(run, 'Waiting for the result page…');
           cutSeen = false;
-          const hit = await orCut(detectRule(page, rules, 'end', fired, failNow));
+          // a "run succeeded" toast may have come and gone already (caught by the page itself)
+          const flashGoal = () => failSeen ?? endRules.find((r) => r.action === 'success' && flashed.has(r.id) && (!r.onlyAfter || fired.has(r.onlyAfter)));
+          const hit = await orCut(detectRule(page, rules, 'end', fired, flashGoal));
           if (cutSeen) continue; // a live-panel button was pressed - handled at the top of the loop
           if (!hit) {
             if (goal) {
@@ -1200,6 +1221,7 @@ export class BatchRunner {
       }
       // a run cut short by Stop counts as failed (its test-data row too); runs that never started stay "stopped"
       run.status = 'failed';
+      if (e instanceof RuleFailure && e.rule?.markEmailUsed && !this.stopped) burntBy = e.rule;
       run.error = this.stopped ? 'Stopped by you' : (e as Error).message.split('\n')[0];
       if (this.stopped) {
         this.cutShort = true;
@@ -1258,8 +1280,10 @@ export class BatchRunner {
       this.save(true);
       if (run.status !== 'failed') this.log(`Run #${run.index + 1}: ${run.status}`, run.index);
       // a successful run (dry or real) uses up its Temp mail inbox; after a failure the inbox stays free
-      if (run.status === 'success' || run.status === 'dry-run-ok') {
-        if (markInboxUsed(run.identity!.email, `${this.batch.configName} #${run.index + 1}`)) this.log(`Run #${run.index + 1}: Temp mail inbox ${run.identity!.email} marked used`, run.index);
+      // (and so does a failure by a rule set to use it up, e.g. "account put on hold")
+      if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy)) {
+        const by = `${this.batch.configName} #${run.index + 1}${burntBy ? ` - ${burntBy.name}` : ''}`;
+        if (markInboxUsed(run.identity!.email, by)) this.log(`Run #${run.index + 1}: Temp mail inbox ${run.identity!.email} marked used${burntBy ? ` (${burntBy.name})` : ''}`, run.index);
       } else releaseInbox(run.identity!.email);
       if (record && !dryRun && (run.status === 'success' || run.status === 'failed')) {
         try {

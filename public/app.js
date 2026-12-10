@@ -1204,6 +1204,8 @@ function ruleCard(r, i) {
     ${r.action === 'clickContinue' ? `<p class="muted" style="margin-top:10px">Clicks the page's <b>Continue</b> button, then keeps watching for the result.</p>` : ''}
     ${r.action === 'success' ? `<p class="muted" style="margin-top:10px">The run is green only once this shows up. If it doesn't within <b>Wait</b> ms, the run fails. Turn this rule off for sites that don't have this page.</p>` : ''}
     ${r.action === 'login' ? `<p class="muted" style="margin-top:10px">Clicks the “log in” link in the message, enters the run's email + password, clicks Log In, confirms the “Yes, I'm fit to…” prompt, then carries on with the next step. If it gets stuck, the run pauses for you (visible browser).</p>` : ''}
+    ${r.action === 'fail' ? `<label class="flag" style="margin-top:12px"><input type="checkbox" data-r="markEmailUsed" ${r.markEmailUsed ? 'checked' : ''}> Also mark the run's Temp mail inbox <b>used</b> (the address can't be used again, e.g. the account was put on hold)</label>` : ''}
+    ${r.detect.kind === 'text' && (r.action === 'fail' || r.action === 'success') ? `<p class="muted small" style="margin-top:8px">Caught even when it only shows for a moment (a toast), on any page of the run.</p>` : ''}
     ${r.action === 'regenerate' ? `<div class="field" style="margin-top:14px"><span class="label">Regenerate</span><div class="regen">${REGEN_FIELDS.map((f) => `<label><input type="checkbox" data-rregen="${f}" ${r.regenerate.includes(f) ? 'checked' : ''}>${esc(S.FT[f].label)}</label>`).join('')}</div></div>` : ''}
   </div>`;
 }

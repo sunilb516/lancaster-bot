@@ -25,6 +25,7 @@ export function startMockSite(port = 4501) {
   let advance = true; // code boxes jump to the next box by themselves
   let wipeEmail = 0; // the email box empties itself this many times after something is typed (a page still starting up)
   let emailMissing = false; // the email box is not on the page (another kind of box is)
+  let onHold = false; // after the code: a short "account has been put on hold" toast (the sign-up otherwise goes on)
 
   const app = express();
   app.use(express.json());
@@ -74,8 +75,18 @@ button.primary{width:100%;padding:12px;border-radius:20px;background:#0a6;color:
   <p id="e4" class="err"></p>
   <button id="c4" class="primary" type="button">Create my account</button>
 </section>
+<div id="toasts" style="position:fixed;top:20px;left:50%;transform:translateX(-50%)"></div>
 <script>
 const $ = (id) => document.getElementById(id);
+// a toast that is there for a moment only, like the real site's
+const toast = (text, ms) => new Promise((done) => {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.style.cssText = 'background:#fff;border:1px solid #0a6;padding:14px 20px;border-radius:8px';
+  t.textContent = text;
+  $('toasts').appendChild(t);
+  setTimeout(() => { t.remove(); done(); }, ms);
+});
 const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 const show = (n) => { ['s1', 's2', 's3', 's4'].forEach((id, k) => $(id).classList.toggle('hide', k !== n - 1)); post('/api/progress', { email, screen: n, lookingFor }); };
 let email = '', lookingFor = '';
@@ -99,6 +110,7 @@ boxes.forEach((b, k) => b.addEventListener('input', () => {
 $('c2').addEventListener('click', async () => {
   const j = await post('/api/verify', { email, code: code() });
   if (!j.ok) return void ($('e2').textContent = 'That code is not right');
+  if (${onHold ? 'true' : 'false'}) await toast('Your account has been put on hold as we have asked you to verify your identity. Please follow the link sent to your email. Error code: ecf87cbdded1acb222d708215114a66d', 700);
   show(3);
 });
 document.querySelectorAll('.opt').forEach((o) => o.addEventListener('click', () => {
@@ -110,6 +122,7 @@ $('c3').addEventListener('click', () => show(4));
 $('c4').addEventListener('click', async () => {
   const j = await post('/api/register', { email, firstName: $('firstName').value, lastName: $('lastName').value, lookingFor, newsletter: $('news').checked });
   if (!j.ok) return void ($('e4').textContent = j.error);
+  await toast('✓ Welcome back', 600); // gone again before the next page
   location.href = '/welcome';
 });
 </script></body></html>`;
@@ -160,6 +173,7 @@ $('c4').addEventListener('click', async () => {
     setAdvance: (on: boolean) => void;
     setWipeEmail: (times: number) => void;
     setEmailMissing: (on: boolean) => void;
+    setOnHold: (on: boolean) => void;
     close: () => void;
   }>((resolve) => {
     const server: Server = app.listen(port, '127.0.0.1', () =>
@@ -176,6 +190,7 @@ $('c4').addEventListener('click', async () => {
         setAdvance: (on) => void (advance = on),
         setWipeEmail: (n) => void (wipeEmail = n),
         setEmailMissing: (on) => void (emailMissing = on),
+        setOnHold: (on) => void (onHold = on),
         close: () => server.close(),
       }),
     );

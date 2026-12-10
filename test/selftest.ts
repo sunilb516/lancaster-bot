@@ -45,14 +45,14 @@ const isInbox = (email: string) => store.tempMails.all().some((a) => a.address =
 
 // ---------- 0. edge-case rules: none built in, old defaults removed ----------
 console.log('\n0) Edge-case rules');
-check(store.rules.all().length === 0 && store.defaultRules().length === 0, 'no built-in edge-case rules');
+check(store.rules.all().map((r) => r.id).join() === 'welcome-back,account-on-hold', 'built-in rules: "Welcome back" → success, "put on hold" → fail');
 store.rules.saveAll([
   { id: 'email-exists', name: 'old default', enabled: true, detect: { kind: 'text', value: 'x' }, checkAfter: 'submit', action: 'fail', regenerate: [], maxRetries: 0, timeoutMs: 1000 },
   { id: 'my-own', name: 'my own rule', enabled: true, detect: { kind: 'text', value: 'y' }, checkAfter: 'submit', action: 'fail', regenerate: [], maxRetries: 0, timeoutMs: 1000 },
 ]);
 store.migrateRules();
-check(store.rules.all().map((r) => r.id).join() === 'my-own', 'saved old default rules are removed, your own rules are kept');
-store.rules.saveAll([]);
+check(store.rules.all().map((r) => r.id).join() === 'my-own', 'saved old default rules are removed, your own rules are kept (a deleted built-in rule stays deleted)');
+store.rules.saveAll(store.defaultRules());
 check(
   otp.codeInMail({ subject: 'Your code 2026', html: '<p>Hi</p><p class="otp-code" style="-webkit-user-select:all;user-select:all;font-size:30px;letter-spacing:8px;font-family:Lato,Tahoma,Verdana,sans-serif">RWKXF6</p><p>Valid 10 minutes, ref 123456</p>' }) === 'RWKXF6',
   'code read from the mail\'s <p class="otp-code"> (letters and digits)',
@@ -124,6 +124,7 @@ const batch = new BatchRunner({ flow, site, rules: store.rules.all(), config: { 
 await batch.start();
 for (const r of batch.batch.runs) console.log(`   #${r.index + 1} ${r.status.padEnd(8)} ${r.identity?.email}  code ${r.identity?.otp}  ${r.identity?.firstName} ${r.identity?.lastName}${r.error ? `  ERR: ${r.error}` : ''}`);
 check(batch.batch.runs.every((r) => r.status === 'success'), 'all 4 runs succeeded');
+check(batch.batch.runs.every((r) => r.log.some((l) => /Welcome back.*run succeeded/.test(l.message ?? ''))), 'success seen from the short "Welcome back" toast (gone before the next page)');
 {
   const emails = batch.batch.runs.map((r) => r.identity!.email);
   check(new Set(emails).size === 4 && emails.every(isInbox) && !emails.includes(dEmail), 'each run took a different unused inbox (not the used one)');
@@ -187,6 +188,19 @@ console.log('\n4b) Email box that loses its text, and one that is missing');
   m.control(0, { cmd: 'finish', result: 'failed' });
   await done;
   mock.setEmailMissing(false);
+}
+
+// ---------- 4c. "account put on hold" toast → failed, inbox used up ----------
+console.log('\n4c) "Your account has been put on hold" toast');
+{
+  mock.setOnHold(true);
+  const h = new BatchRunner({ flow, site, rules: store.rules.all(), config: baseCfg, dryRun: false }, quiet);
+  await h.start();
+  mock.setOnHold(false);
+  const r = h.batch.runs[0];
+  check(r.status === 'failed' && /put on hold/.test(r.error ?? ''), `short "put on hold" toast → run failed (${r.error})`);
+  check(!mock.registered.some((g) => g.email === r.identity!.email), 'no account was created after it');
+  check(!!usedAt(r.identity!.email), 'its Temp mail inbox is marked used (the only failure that does that)');
 }
 
 // ---------- 5. test data: email + names → run → used ----------

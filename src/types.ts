@@ -104,6 +104,8 @@ export interface Rule {
   onlyAfter?: string;
   /** retry: pause before repeating the step (ms) */
   waitMs?: number;
+  /** fail: the run's Temp mail inbox is marked used anyway (the address is burnt, e.g. "account put on hold") */
+  markEmailUsed?: boolean;
 }
 
 export interface DataSettings {

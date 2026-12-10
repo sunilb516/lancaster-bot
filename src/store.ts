@@ -67,8 +67,35 @@ function collection<T extends { id: string }>(name: string, seed: () => T[] = ()
   };
 }
 
-/** No built-in edge-case rules for now (add your own on the Edge-case rules screen). */
-export const defaultRules = (): Rule[] => [];
+/**
+ * Built-in edge-case rules. Both messages are toasts that show for a moment only: runs catch them the moment
+ * they appear (see installFlashCatcher), not just when the page happens to be looked at.
+ */
+export const defaultRules = (): Rule[] => [
+  {
+    id: 'welcome-back',
+    name: '"Welcome back" → account created',
+    enabled: true,
+    detect: { kind: 'text', value: 'Welcome back' },
+    checkAfter: 'end',
+    action: 'success',
+    regenerate: [],
+    maxRetries: 0,
+    timeoutMs: 30000,
+  },
+  {
+    id: 'account-on-hold',
+    name: 'Account put on hold → failed (inbox used)',
+    enabled: true,
+    detect: { kind: 'text', value: '/account has been put on hold/i' },
+    checkAfter: 'everyStep',
+    action: 'fail',
+    regenerate: [],
+    maxRetries: 0,
+    timeoutMs: 2000,
+    markEmailUsed: true,
+  },
+];
 
 /** the built-in rules of the earlier sign-up form: removed from saved rule lists */
 const OLD_DEFAULT_RULE_IDS = new Set([
@@ -105,7 +132,13 @@ migrateRules();
 export function migrateRules() {
   const have = rules.all();
   const keep = have.filter((r) => !OLD_DEFAULT_RULE_IDS.has(r.id));
-  if (keep.length !== have.length) rules.saveAll(keep);
+  // built-in rules added since: offered once (one you delete later stays deleted)
+  const offeredFile = path.join(DATA_DIR, 'rules-offered.json');
+  const offered = new Set(readJson<string[]>(offeredFile, []));
+  const added = defaultRules().filter((d) => !offered.has(d.id) && !keep.some((r) => r.id === d.id));
+  if (keep.length !== have.length || added.length) rules.saveAll([...keep, ...added]);
+  const all = new Set([...offered, ...defaultRules().map((d) => d.id)]);
+  if (all.size !== offered.size) writeJson(offeredFile, [...all]);
 }
 export const configs = collection<RunConfig>('configs');
 export const variants = collection<VariantDef>('variants');
