@@ -846,3 +846,122 @@ td .ipick-btn { min-height: 30px; padding: 4px 8px; font-size: 13px; }
 .ipick-foot { border-top: 1px solid var(--line-soft); padding: 6px; }
 .ipick-foot .ipick-opt { color: var(--accent-fg); font-weight: 600; }
 @media (prefers-color-scheme: dark) { .ipick-opt mark { background: #5c4a00; } }
+
+/* ---------- Breeders (Airbreed) ---------- */
+.ab-login { max-width: 400px; margin: 40px auto; padding: 28px; display: flex; flex-direction: column; gap: 12px; background: var(--bg-content); border: 1px solid var(--line); box-shadow: var(--shadow-md); }
+.ab-login h2 { margin: 0; font: 600 19px var(--font-display); }
+.ab-login p { margin: 0; }
+.ab-login .btn.primary { margin-top: 6px; justify-content: center; }
+.ab-login-icon { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.ab-page { display: flex; flex-direction: column; gap: 14px; }
+.ab-busy .ab-grid { opacity: 0.55; transition: opacity var(--med) var(--ease); }
+.ab-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ab-day { display: flex; align-items: center; gap: 4px; }
+.ab-day select { width: auto; min-width: 290px; }
+.ab-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ab-tile { background: var(--bg-content); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+.ab-tile span { font-size: 12px; color: var(--muted); }
+.ab-tile b { font: 600 22px var(--font-display); font-variant-numeric: tabular-nums; }
+.ab-tile small { font-size: 13px; color: var(--faint); font-weight: 400; }
+.ab-filters { display: grid; grid-template-columns: 2fr repeat(5, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
+.ab-filters .field { margin: 0; min-width: 0; }
+.ab-filters select, .ab-filters input { width: 100%; }
+.ab-price { display: flex; align-items: center; gap: 6px; }
+.ab-price input { min-width: 0; }
+.ab-segs { grid-column: 1 / -1; display: flex; gap: 22px; flex-wrap: wrap; }
+.ab-segs > div { display: flex; align-items: center; gap: 8px; }
+.ab-segs .label { margin: 0; font-size: 12px; color: var(--muted); }
+.ab-count { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+.ab-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); gap: 12px; }
+.ab-card { background: var(--bg-content); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; transition: box-shadow var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+.ab-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow-sm); }
+.ab-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ab-title a, .ab-title b { font: 600 15px var(--font-display); color: var(--fg); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title a:hover { color: var(--accent); text-decoration: underline; }
+.ab-src { font-size: 11px; color: var(--muted); background: var(--bg-muted); border-radius: 999px; padding: 1px 8px; }
+.ab-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+.ab-meta b { color: var(--fg); }
+.ab-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.ab-row .grow { flex: 1; }
+.ab-nophone { color: var(--faint); font-size: 12px; padding: 2px 8px; border: 1px dashed var(--line-strong); border-radius: 999px; }
+.ab-call { color: var(--fg-2, var(--fg)); }
+.ab-call.never { color: var(--faint); }
+.ab-breeds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ab-tag { font: inherit; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg-subtle); color: var(--fg); cursor: pointer; }
+.ab-tag:hover { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-fg); }
+.ab-pups { display: grid; grid-auto-flow: column; grid-auto-columns: 92px; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.ab-pup { min-width: 0; }
+.ab-img { position: relative; width: 92px; height: 92px; border-radius: var(--radius); background: var(--bg-muted); display: grid; place-items: center; color: var(--faint); overflow: hidden; }
+.ab-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ab-pup-name { margin-top: 5px; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-pup-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-pup-st { font-size: 10.5px; color: var(--warn); text-transform: capitalize; }
+.bad-note { background: var(--bad-soft); align-items: center; }
+@media (max-width: 1200px) { .ab-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ab-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Breeders: drawn puppy face behind each photo, list view, pickers */
+.ab-img { position: relative; }
+.ab-img .ab-art { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ab-img img { z-index: 1; }
+.ab-srcname { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; padding: 6px 12px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent-fg); }
+.ab-daypick { min-width: 340px; }
+.ab-daypick .ipick-btn, .ab-filters .ipick-btn { min-height: 34px; }
+.ab-filters .field > .label { display: block; }
+.ab-count .seg button { display: inline-flex; align-items: center; gap: 5px; }
+.ab-lines { background: var(--bg-content); border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; }
+.ab-line { display: grid; grid-template-columns: minmax(220px, 2.2fr) 150px minmax(110px, 1fr) 120px 90px 190px 36px; gap: 14px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line-soft); font-size: 13px; }
+.ab-line:first-child { border-top: 0; }
+.ab-line:not(.ab-line-head):hover { background: var(--hover); }
+.ab-line-head { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; background: var(--bg-subtle); padding-top: 8px; padding-bottom: 8px; }
+.ab-line-main { min-width: 0; }
+.ab-line .ab-title a, .ab-line .ab-title b { font-size: 14px; }
+.ab-line .ab-meta { margin-top: 2px; }
+.ab-num { font-variant-numeric: tabular-nums; }
+.ab-line-pups { display: flex; gap: 6px; align-items: center; }
+.ab-line-pups .ab-img { width: 38px; height: 38px; border-radius: 6px; }
+.ab-more { font-size: 12px; color: var(--muted); }
+@media (max-width: 1300px) { .ab-line { grid-template-columns: minmax(200px, 2fr) 140px 1fr 100px 80px 36px; } .ab-line > :nth-child(6) { display: none; } }
+
+/* Breeders: puppy hover card */
+.ab-line-pups .ab-pupcell, .ab-pup { cursor: default; }
+.ab-line-pups .ab-pupcell .ab-img { transition: transform var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.ab-line-pups .ab-pupcell:hover .ab-img { transform: translateY(-1px); box-shadow: 0 0 0 2px var(--accent-line); }
+.ab-more[data-pup-more] { cursor: default; padding: 3px 6px; border-radius: 6px; }
+.ab-more[data-pup-more]:hover { background: var(--hover); color: var(--fg); }
+.ab-tip {
+  position: fixed; z-index: 500; width: 300px; padding: 12px; pointer-events: none;
+  background: var(--bg-content); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+  font-size: 12.5px; color: var(--fg); opacity: 0; visibility: hidden; transform: translateY(3px);
+  transition: opacity var(--fast) var(--ease), transform var(--fast) var(--ease), visibility var(--fast);
+}
+.ab-tip.show { opacity: 1; visibility: visible; transform: none; }
+.ab-tip-head { display: flex; gap: 12px; align-items: center; }
+.ab-tip-head .ab-img { width: 72px; height: 72px; flex: none; border-radius: 10px; }
+.ab-tip-who { min-width: 0; }
+.ab-tip-name { display: flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-tip-prem { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.ab-tip-breed { color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-tip-price { margin-top: 4px; font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.ab-tip-title2 { margin-top: 10px; color: var(--muted); font-style: italic; line-height: 1.35; }
+.ab-tip-rows { display: grid; grid-template-columns: 70px 1fr; gap: 5px 10px; margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.ab-tip-rows dt { color: var(--faint); }
+.ab-tip-rows dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ab-tip-st { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
+.ab-tip-st.ok { background: var(--ok-soft); color: var(--ok); }
+.ab-tip-st.warn { background: var(--warn-soft); color: var(--warn); }
+.ab-tip-sex { font-weight: 700; }
+.ab-tip-sex.f { color: #d6408b; }
+.ab-tip-sex.m { color: var(--accent); }
+.ab-tip-feats { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.ab-tip-feat { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 2px 7px; border-radius: 999px; }
+.ab-tip-feat.yes { background: var(--ok-soft); color: var(--ok); }
+.ab-tip-feat.no { background: var(--bg-muted); color: var(--faint); text-decoration: line-through; }
+.ab-tip-stats { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.ab-tip-foot { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 11.5px; }
+.ab-tip-title { font-weight: 600; margin-bottom: 8px; }
+.ab-tip-list { display: grid; gap: 7px; max-height: 260px; overflow: hidden; }
+.ab-tip-item { display: flex; align-items: center; gap: 9px; }
+.ab-tip-item .ab-img { width: 36px; height: 36px; flex: none; border-radius: 7px; }
+.ab-tip-item .ab-tip-name { font-size: 13px; }
+.spin-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin-dot 0.8s linear infinite; flex: none; }
+@keyframes spin-dot { to { transform: rotate(360deg); } }

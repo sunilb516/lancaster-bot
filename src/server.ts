@@ -11,6 +11,7 @@ import { describeProxy, hitRotateUrl, isPerRequestRotation, parseProxyList, pick
 import { batches, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
 import * as tm from './tempmail';
 import { uniqueNames } from './names';
+import * as airbreed from './airbreed';
 import { batchCsv, batchXlsx } from './runExport';
 import { COLUMNS, datasetSummary, eligibleRecords, exportCsv, exportXlsx, importFile, normalizeRecord, suggest, validateRecord, validateRecords } from './dataset';
 import type { Dataset, Flow, NetworkMode, ProxySettings, RunCommand, RunConfig, Site, TestRecord, VariantDef } from './types';
@@ -336,6 +337,13 @@ app.get('/api/datasets/columns', h(() => COLUMNS));
 // check one set of typed-in values (same rules as test-data rows) → { errors: { field: message } }
 app.post('/api/records/validate', h((req) => ({ errors: validateRecord(normalizeRecord({ ...(req.body ?? {}), id: undefined, status: 'new' })) })));
 // one random person as a test-data row (starting point for "enter values yourself")
+// ---------- Airbreed portal: Lancaster Puppies breeders + listings (read only) ----------
+app.get('/api/airbreed/session', h(() => airbreed.status()));
+app.post('/api/airbreed/login', h((req) => airbreed.login(String(req.body?.email ?? ''), String(req.body?.password ?? ''))));
+app.post('/api/airbreed/logout', h(() => airbreed.logout()));
+app.get('/api/airbreed/listings', h((req) => airbreed.breederListings(Number(req.query.breeder), String(req.query.name ?? ''))));
+app.get('/api/airbreed/breeders', h((req) => airbreed.newBreeders({ date: req.query.date ? String(req.query.date) : undefined, source: String(req.query.source ?? 'lancaster') as airbreed.Source })));
+
 // random first + last names for test data ("Fill empty names" / "Change names"): all different, also from `avoid`
 app.post('/api/names', h((req) => {
   const n = Math.floor(Number(req.body?.count) || 1);

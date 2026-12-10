@@ -326,6 +326,7 @@ const NAV = [
   { group: 'Run', items: [['configs', 'Bot setup', 'sliders'], ['runs', 'Runs', 'activity']] },
   { group: 'Network', items: [['proxy', 'Proxy', 'network']] },
   { group: 'Test', items: [['tempmail', 'Temp mail', 'mail']] },
+  { group: 'Airbreed', items: [['breeders', 'Breeders', 'users']], mainOnly: true },
   { group: 'Share', items: [['variants', 'Variants', 'package']], mainOnly: true },
 ];
 
@@ -522,11 +523,12 @@ function applyVariant() {
 }
 
 function setTab(t) {
-  if (!VIEWS[t] || ((t === 'variants' || t === 'sites') && LOCKED())) t = 'home';
+  if (!VIEWS[t] || ((t === 'variants' || t === 'sites' || t === 'breeders') && LOCKED())) t = 'home';
   S.tab = t;
   history.replaceState(null, '', `#${t}`);
   if (t === 'runs') refreshRuns().then(() => S.tab === 'runs' && render());
   if (t === 'tempmail') tmEnter();
+  if (t === 'breeders') abEnter();
   render();
 }
 
@@ -876,68 +878,68 @@ function addrHtml(address, q = '') {
   };
   return parts[1] ? `<span class="addr-local">${seg(0, at)}</span><span class="addr-dom">${seg(at, s.length)}</span>` : `<span class="addr-local">${seg(0, s.length)}</span>`;
 }
-const inboxPickBtn = (value, attrs = '', placeholder = 'Pick an inbox') =>
-  `<button type="button" class="ipick-btn" ${attrs}><span class="ipick-val">${value ? addrHtml(value) : `<span class="ipick-ph">${esc(placeholder)}</span>`}</span><span class="ipick-chev">${icon('chevD', 15)}</span></button>`;
+/** the button that opens a picker: `valueHtml` (or the placeholder) and a chevron */
+const pickBtn = (valueHtml, attrs = '', placeholder = 'Choose…') =>
+  `<button type="button" class="ipick-btn" ${attrs}><span class="ipick-val">${valueHtml || `<span class="ipick-ph">${esc(placeholder)}</span>`}</span><span class="ipick-chev">${icon('chevD', 15)}</span></button>`;
+const inboxPickBtn = (value, attrs = '', placeholder = 'Pick an inbox') => pickBtn(value ? addrHtml(value) : '', attrs, placeholder);
 
 let closeInboxPicker = () => {};
 /**
- * A drop-down list of inboxes with a search box, under (or above) `anchor`.
- * onPick(address) - or onPick('__new') for "+ Make a new inbox" (when allowNew).
+ * A drop-down list under (or above) `anchor`, with a search box when `search` is on.
+ * items: { value, html(q) → the row's text (q = search, to mark the match), text (what search looks in), side (html), group }
+ * onPick(value); `footer`: { value, label, ic } - an action row pinned at the bottom (e.g. "Make a new inbox").
  */
-function openInboxPicker(anchor, { inboxes, value = '', onPick, allowNew = false, emptyText = 'No unused inboxes left' }) {
+function openListPicker(anchor, { items, value = '', onPick, search = true, searchLabel = 'Search…', footer = null, emptyText = 'Nothing to pick', minWidth = 300 }) {
   if (anchor.classList.contains('open')) return closeInboxPicker(); // a second click on it closes it
   closeInboxPicker();
-  const cur = String(value || '').toLowerCase();
+  const cur = String(value ?? '');
   const pop = document.createElement('div');
   pop.className = 'ipick-pop';
-  pop.innerHTML = `<div class="ipick-search">${icon('search', 15)}<input type="text" placeholder="Search ${inboxes.length} inbox${inboxes.length === 1 ? '' : 'es'}…" aria-label="Search inboxes" spellcheck="false"><span class="ipick-count"></span></div>
+  pop.innerHTML = `${search ? `<div class="ipick-search">${icon('search', 15)}<input type="text" placeholder="${esc(searchLabel)}" aria-label="Search" spellcheck="false"><span class="ipick-count"></span></div>` : ''}
     <div class="ipick-list" role="listbox"></div>
-    ${allowNew ? `<div class="ipick-foot"><button type="button" class="ipick-opt" data-v="__new"><span class="ipick-check">${icon('plus', 15)}</span><span class="ipick-main">Make a new inbox</span></button></div>` : ''}`;
+    ${footer ? `<div class="ipick-foot"><button type="button" class="ipick-opt" data-v="${esc(footer.value)}"><span class="ipick-check">${icon(footer.ic || 'plus', 15)}</span><span class="ipick-main">${esc(footer.label)}</span></button></div>` : ''}`;
   document.body.appendChild(pop);
   anchor.classList.add('open');
   const input = $('input', pop);
   const list = $('.ipick-list', pop);
-  const providers = new Set(inboxes.map((a) => a.provider || 'mailtm'));
-  const PROV = { mailtm: 'mail.tm', guerrilla: 'Guerrilla Mail' };
+  const grouped = items.some((x) => x.group);
   let active = 0;
-
-  const opts = () => $$('.ipick-opt', pop);
+  const all = () => $$('.ipick-opt', pop);
   const setActive = (n) => {
-    const all = opts();
-    if (!all.length) return;
-    active = (n + all.length) % all.length;
-    all.forEach((o, k) => o.classList.toggle('active', k === active));
-    all[active].scrollIntoView({ block: 'nearest' });
+    const o = all();
+    if (!o.length) return;
+    active = (n + o.length) % o.length;
+    o.forEach((x, k) => x.classList.toggle('active', k === active));
+    o[active].scrollIntoView({ block: 'nearest' });
   };
   const draw = () => {
-    const q = input.value.trim().toLowerCase();
-    const shown = inboxes.filter((a) => !q || a.address.toLowerCase().includes(q));
-    const row = (a) => {
-      const meta = [a.unseen ? `<span class="ipick-tag" style="background:var(--accent-soft);color:var(--accent-fg)">${a.unseen} new</span>` : a.count ? `<span>${plural(a.count, 'mail')}</span>` : ''].join('');
-      return `<button type="button" class="ipick-opt ${a.address.toLowerCase() === cur ? 'sel' : ''}" role="option" data-v="${esc(a.address)}">
-          <span class="ipick-check">${a.address.toLowerCase() === cur ? icon('check', 15) : ''}</span>
-          <span class="ipick-main">${addrHtml(a.address, q)}</span><span class="ipick-side">${meta}</span></button>`;
+    const q = (input?.value || '').trim().toLowerCase();
+    const shown = items.filter((x) => !q || String(x.text ?? '').toLowerCase().includes(q));
+    const row = (x) => {
+      const on = String(x.value) === cur;
+      return `<button type="button" class="ipick-opt ${on ? 'sel' : ''}" role="option" data-v="${esc(x.value)}"><span class="ipick-check">${on ? icon('check', 15) : ''}</span><span class="ipick-main">${x.html(q)}</span>${x.side ? `<span class="ipick-side">${x.side}</span>` : ''}</button>`;
     };
     let html = '';
-    if (providers.size > 1) {
-      for (const p of ['mailtm', 'guerrilla']) {
-        const g = shown.filter((a) => (a.provider || 'mailtm') === p);
-        if (g.length) html += `<div class="ipick-group">${PROV[p]} · ${g.length}</div>${g.map(row).join('')}`;
+    if (grouped) {
+      const groups = [...new Set(shown.map((x) => x.group || ''))];
+      for (const g of groups) {
+        const gs = shown.filter((x) => (x.group || '') === g);
+        html += `${g ? `<div class="ipick-group">${esc(g)} · ${gs.length}</div>` : ''}${gs.map(row).join('')}`;
       }
     } else html = shown.map(row).join('');
-    list.innerHTML = html || `<div class="ipick-empty">${inboxes.length ? `No inbox matches “${esc(input.value.trim())}”` : esc(emptyText)}</div>`;
-    $('.ipick-count', pop).textContent = q ? `${shown.length} of ${inboxes.length}` : '';
-    const selIdx = opts().findIndex((o) => o.classList.contains('sel'));
+    list.innerHTML = html || `<div class="ipick-empty">${items.length ? `Nothing matches “${esc((input?.value || '').trim())}”` : esc(emptyText)}</div>`;
+    if (search) $('.ipick-count', pop).textContent = q ? `${shown.length} of ${items.length}` : '';
+    const selIdx = all().findIndex((o) => o.classList.contains('sel'));
     setActive(q || selIdx < 0 ? 0 : selIdx);
   };
   const place = () => {
     const r = anchor.getBoundingClientRect();
-    const width = Math.min(Math.max(r.width, 360), innerWidth - 16);
+    const width = Math.min(Math.max(r.width, minWidth), innerWidth - 16);
     const below = innerHeight - r.bottom - 12;
     const above = r.top - 12;
     const up = below < 260 && above > below;
-    const room = Math.max(160, (up ? above : below) - (allowNew ? 110 : 60));
-    list.style.maxHeight = `${Math.min(340, room)}px`;
+    const room = Math.max(160, (up ? above : below) - (footer ? 50 : 0) - (search ? 50 : 10));
+    list.style.maxHeight = `${Math.min(360, room)}px`;
     pop.style.width = `${width}px`;
     pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - width - 8))}px`;
     pop.style.top = up ? '' : `${r.bottom + 4}px`;
@@ -948,13 +950,13 @@ function openInboxPicker(anchor, { inboxes, value = '', onPick, allowNew = false
     if (v !== undefined) onPick(v);
   };
   const onKey = (e) => {
-    // window capture runs before the dialog's own keys (Enter = OK, Escape = Cancel)
+    // window capture runs before a dialog's own keys (Enter = OK, Escape = Cancel)
     if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab'].includes(e.key)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (e.key === 'ArrowDown') setActive(active + 1);
     else if (e.key === 'ArrowUp') setActive(active - 1);
-    else if (e.key === 'Enter') done(opts()[active]?.dataset.v);
+    else if (e.key === 'Enter') done(all()[active]?.dataset.v);
     else done();
   };
   const onDown = (e) => !pop.contains(e.target) && !anchor.contains(e.target) && done();
@@ -965,10 +967,10 @@ function openInboxPicker(anchor, { inboxes, value = '', onPick, allowNew = false
   });
   pop.addEventListener('mousemove', (e) => {
     const o = e.target.closest('.ipick-opt');
-    const k = opts().indexOf(o);
+    const k = all().indexOf(o);
     if (o && k !== active) setActive(k);
   });
-  input.addEventListener('input', draw);
+  input?.addEventListener('input', draw);
   window.addEventListener('keydown', onKey, true);
   document.addEventListener('mousedown', onDown, true);
   document.addEventListener('scroll', onScroll, true);
@@ -984,7 +986,29 @@ function openInboxPicker(anchor, { inboxes, value = '', onPick, allowNew = false
   };
   draw();
   place();
-  input.focus();
+  (input || pop).focus?.();
+}
+
+/** the picker for Temp mail inboxes: grouped by mail service, mail counts on the right */
+function openInboxPicker(anchor, { inboxes, value = '', onPick, allowNew = false, emptyText = 'No unused inboxes left' }) {
+  const PROV = { mailtm: 'mail.tm', guerrilla: 'Guerrilla Mail' };
+  const several = new Set(inboxes.map((a) => a.provider || 'mailtm')).size > 1;
+  const sorted = several ? [...inboxes].sort((a, b) => Number((a.provider || 'mailtm') === 'guerrilla') - Number((b.provider || 'mailtm') === 'guerrilla')) : inboxes;
+  openListPicker(anchor, {
+    items: sorted.map((a) => ({
+      value: a.address,
+      text: a.address,
+      html: (q) => addrHtml(a.address, q),
+      side: a.unseen ? `<span class="ipick-tag" style="background:var(--accent-soft);color:var(--accent-fg)">${a.unseen} new</span>` : a.count ? `<span>${plural(a.count, 'mail')}</span>` : '',
+      group: several ? PROV[a.provider || 'mailtm'] : '',
+    })),
+    value,
+    onPick,
+    searchLabel: `Search ${plural(inboxes.length, 'inbox', 'inboxes')}…`,
+    footer: allowNew ? { value: '__new', label: 'Make a new inbox', ic: 'plus' } : null,
+    emptyText,
+    minWidth: 360,
+  });
 }
 
 // ---- flow test with values typed in by the user ----
@@ -3371,6 +3395,7 @@ function viewTempMail() {
         ? `<div class="row" style="padding:0 6px 8px;gap:4px">
             ${btn('tmCheckAll', t.checking ? 'Checking…' : 'Check all', { cls: 'ghost tiny', ic: 'refresh', attrs: t.checking ? 'disabled' : '', title: 'Count the mail in every inbox' })}
             ${btn('tmCopyAll', 'Copy all', { cls: 'ghost tiny', ic: 'copy', title: 'Copy every address and password (CSV)' })}
+            ${t.list.some((a) => a.usedAt) ? btn('tmDelUsed', `Delete used (${t.list.filter((a) => a.usedAt).length})`, { cls: 'ghost tiny danger', ic: 'trash', title: 'Delete only the inboxes already used by a run' }) : ''}
             ${btn('tmDelAll', 'Delete all', { cls: 'ghost tiny danger', ic: 'trash' })}
           </div>
           ${t.list.length > 8 ? `<div style="padding:0 6px 8px"><input data-tm="filter" value="${esc(t.filter)}" placeholder="Find an address…" style="width:100%"></div>` : ''}`
@@ -3515,6 +3540,24 @@ Object.assign(ACT, {
     if (S.tm.sel === a.id) Object.assign(S.tm, { sel: null, msgs: null, msg: null });
     render();
   },
+  tmDelUsed: async () => {
+    const used = S.tm.list.filter((a) => a.usedAt);
+    if (!used.length) return;
+    const names = used.slice(0, 6).map((a) => `<div class="mono small">${esc(a.address)}</div>`).join('') + (used.length > 6 ? `<div class="faint small">and ${used.length - 6} more</div>` : '');
+    if (!(await ask(`Delete ${plural(used.length, 'used inbox', 'used inboxes')}?`, `These inboxes were already used by a run, so runs never pick them again. They're deleted with their mail, and the addresses are never made again. Unused inboxes are kept.<div style="margin-top:8px">${names}</div>`, { confirmText: 'Delete used', danger: true }))) return;
+    let failed = 0;
+    for (const a of used) {
+      try {
+        await api('DELETE', `/api/tempmail/${encodeURIComponent(a.id)}`);
+        S.tm.list = S.tm.list.filter((x) => x.id !== a.id);
+        if (S.tm.sel === a.id) Object.assign(S.tm, { sel: null, msgs: null, msg: null });
+      } catch {
+        failed++;
+      }
+    }
+    toast(failed ? `Deleted ${used.length - failed}; ${failed} couldn't be deleted` : `Deleted ${plural(used.length, 'used inbox', 'used inboxes')}`, failed > 0);
+    render();
+  },
   tmDelAll: async () => {
     const n = S.tm.list.length;
     if (!(await ask(`Delete all ${n} inboxes?`, 'They are deleted on mail.tm too, with their mail. This can’t be undone.', { confirmText: 'Delete all', danger: true }))) return;
@@ -3554,6 +3597,11 @@ function routeEdit(el) {
   if (el.dataset.r || el.dataset.rregen) return onRuleEdit(el);
   if (el.dataset.cfg || el.dataset.cfglist) return onCfgEdit(el);
   if (el.dataset.px) return onProxyEdit(el);
+  if (el.dataset.abf !== undefined) return onAbFilter(el);
+  if (el.dataset.abDay !== undefined) {
+    S.ab.date = el.value;
+    return abLoad();
+  }
   if (el.dataset.tm) {
     S.tm[el.dataset.tm] = el.type === 'checkbox' ? el.checked : el.value;
     if (el.dataset.tm === 'auto') render();
@@ -3579,6 +3627,14 @@ function routeEdit(el) {
   if (el.id === 'testBrowser') return (S.flowTest.browser = el.value), saveFlowTestPrefs();
   if (el.id === 'recBrowser') return (S.recBrowser = el.value), localStorage.setItem('lancaster.recBrowser', el.value);
 }
+
+// Enter in the Airbreed sign-in form signs in
+main.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.dataset?.abLogin !== undefined) {
+    e.preventDefault();
+    guard(ACT.abLogin)();
+  }
+});
 
 main.addEventListener('input', (e) => {
   const el = e.target;
@@ -3770,7 +3826,515 @@ function maybeStartTour() {
   setTimeout(() => !T.on && !$('#modal .scrim') && startTour(), 700);
 }
 
-const VIEWS = { home: viewHome, sites: viewSites, flows: viewFlows, rules: viewRules, data: viewData, configs: viewConfigs, runs: viewRuns, proxy: viewProxy, variants: viewVariants, tempmail: viewTempMail };
+// ======================= BREEDERS (Airbreed portal, read only) =======================
+const AB_FILTERS_KEY = 'lancaster.abFilters2';
+// by default only breeders without a phone number (the ones still to be found)
+const AB_DEFAULT_F = { q: '', state: '', breed: '', kind: 'all', phone: 'no', call: 'any', minPrice: '', maxPrice: '', listings: 'any', sort: 'newest' };
+S.ab = {
+  session: null, // { signedIn, user, portal }
+  data: null, // the portal's answer for the shown day
+  loading: false,
+  err: '',
+  signingIn: false,
+  source: 'lancaster', // Lancaster Puppies only
+  view: localStorage.getItem('lancaster.abView') === 'grid' ? 'grid' : 'list', // list unless grid was picked
+  date: '',
+  f: (() => {
+    try {
+      return { ...AB_DEFAULT_F, ...JSON.parse(localStorage.getItem(AB_FILTERS_KEY) || '{}') };
+    } catch {
+      return { ...AB_DEFAULT_F };
+    }
+  })(),
+};
+
+/** a drawn puppy face (like the sample pictures) for listings whose photo can't be loaded - its colour follows the puppy */
+function pupArt(seed) {
+  let h = 0;
+  for (const c of String(seed || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const hue = [28, 200, 340, 120, 45, 265, 12, 175][h % 8];
+  return `<svg class="ab-art" viewBox="0 0 92 92" aria-hidden="true"><rect width="92" height="92" fill="hsl(${hue},55%,84%)"/><circle cx="46" cy="52" r="22" fill="hsl(${hue},45%,64%)"/><circle cx="29" cy="31" r="9.5" fill="hsl(${hue},45%,56%)"/><circle cx="63" cy="31" r="9.5" fill="hsl(${hue},45%,56%)"/><circle cx="39" cy="49" r="2.4" fill="hsl(${hue},35%,30%)"/><circle cx="53" cy="49" r="2.4" fill="hsl(${hue},35%,30%)"/><ellipse cx="46" cy="58" rx="4" ry="3" fill="hsl(${hue},35%,30%)"/></svg>`;
+}
+/** a listing's picture: the real photo when it loads, the drawn puppy face underneath otherwise */
+const pupImg = (s) =>
+  `<div class="ab-img">${pupArt(s.source_id || s.listing_slug || s.pet_name)}${s.profile_image_url ? `<img src="${esc(s.profile_image_url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
+
+async function abEnter() {
+  try {
+    if (!S.ab.session) S.ab.session = await api('GET', '/api/airbreed/session');
+  } catch (e) {
+    S.ab.err = e.message;
+  }
+  if (S.ab.session?.signedIn && !S.ab.data && !S.ab.loading) return abLoad();
+  if (S.tab === 'breeders') render();
+}
+
+async function abLoad() {
+  S.ab.loading = true;
+  S.ab.err = '';
+  abDetails.clear(); // listing details are fetched again for the new list
+  if (S.tab === 'breeders') render();
+  try {
+    const q = new URLSearchParams({ source: S.ab.source, ...(S.ab.date ? { date: S.ab.date } : {}) });
+    S.ab.data = await api('GET', `/api/airbreed/breeders?${q}`);
+    S.ab.date = S.ab.data.date || S.ab.date;
+  } catch (e) {
+    S.ab.err = e.message;
+    S.ab.data = null;
+    if (/sign in/i.test(e.message)) S.ab.session = { ...(S.ab.session || {}), signedIn: false, user: null };
+  }
+  S.ab.loading = false;
+  if (S.tab === 'breeders') render();
+}
+
+const abMoney = (v) => {
+  const n = Number(v);
+  return v === null || v === undefined || v === '' || !isFinite(n) ? '' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+};
+const abPhone = (p) => {
+  const d = String(p || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : String(p || '');
+};
+const abProfile = (b) => b.lancaster_profile_url || b.puppies_profile_url || '';
+const abDay = (d) => {
+  const [y, m, dd] = String(d).split('-').map(Number);
+  return y ? new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }) : d;
+};
+const abCallLabel = (s) => (s ? String(s).replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'Never called');
+
+/** the breeders that pass the filters, sorted */
+function abFiltered() {
+  const f = S.ab.f;
+  const list = S.ab.data?.breeders || [];
+  const q = f.q.trim().toLowerCase();
+  const min = f.minPrice === '' ? null : Number(f.minPrice);
+  const max = f.maxPrice === '' ? null : Number(f.maxPrice);
+  const out = list.filter((b) => {
+    if (q) {
+      const hay = [b.display_name, b.city, b.state, b.state_code, ...(b.breeds || []), ...(b.samples || []).flatMap((s) => [s.pet_name, s.breed_name]), b.phone_number].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (f.state && b.state_code !== f.state) return false;
+    if (f.breed && !(b.breeds || []).includes(f.breed) && !(b.samples || []).some((s) => s.breed_name === f.breed)) return false;
+    if (f.kind === 'new' && !b.is_new) return false;
+    if (f.kind === 'updated' && b.is_new) return false;
+    const hasPhone = !!String(b.phone_number || '').trim();
+    if (f.phone === 'yes' && !hasPhone) return false;
+    if (f.phone === 'no' && hasPhone) return false;
+    if (f.call === 'never' && b.last_call_status) return false;
+    if (f.call !== 'any' && f.call !== 'never' && b.last_call_status !== f.call) return false;
+    // price: the breeder's price range overlaps the asked range
+    const lo = b.min_price != null && b.min_price !== '' ? Number(b.min_price) : null;
+    const hi = b.max_price != null && b.max_price !== '' ? Number(b.max_price) : lo;
+    if (min !== null && !isNaN(min) && (hi === null || hi < min)) return false;
+    if (max !== null && !isNaN(max) && (lo === null || lo > max)) return false;
+    if (f.listings === '2' && (b.new_listings || 0) < 2) return false;
+    if (f.listings === '5' && (b.new_listings || 0) < 5) return false;
+    return true;
+  });
+  const num = (v, d) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? d : Number(v));
+  const by = {
+    newest: (a, b) => Number(!!b.is_new) - Number(!!a.is_new) || (b.new_listings || 0) - (a.new_listings || 0),
+    listings: (a, b) => (b.new_listings || 0) - (a.new_listings || 0) || (b.active_listings || 0) - (a.active_listings || 0),
+    active: (a, b) => (b.active_listings || 0) - (a.active_listings || 0),
+    priceLow: (a, b) => num(a.min_price, Infinity) - num(b.min_price, Infinity),
+    priceHigh: (a, b) => num(b.max_price, -1) - num(a.max_price, -1),
+    name: (a, b) => String(a.display_name || '').localeCompare(String(b.display_name || '')),
+    state: (a, b) => String(a.state_code || '').localeCompare(String(b.state_code || '')) || String(a.city || '').localeCompare(String(b.city || '')),
+  }[f.sort] || (() => 0);
+  return out.sort(by);
+}
+
+const abActiveFilters = () => Object.keys(AB_DEFAULT_F).filter((k) => k !== 'sort' && S.ab.f[k] !== AB_DEFAULT_F[k]).length;
+
+function abCard(b) {
+  const url = abProfile(b);
+  const phone = String(b.phone_number || '').trim();
+  const price = b.min_price || b.max_price ? (b.min_price === b.max_price || !b.max_price ? abMoney(b.min_price) : `${abMoney(b.min_price)} – ${abMoney(b.max_price)}`) : '';
+  const breeds = b.breeds || [];
+  const samples = b.samples || [];
+  const where = [b.city, b.state_code || b.state].filter(Boolean).join(', ');
+  return `<article class="ab-card">
+    <header class="ab-head">
+      <div class="ab-title">
+        ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open the breeder's profile">${esc(b.display_name || 'Unnamed breeder')}</a>` : `<b>${esc(b.display_name || 'Unnamed breeder')}</b>`}
+        <span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span>
+      </div>
+      <div class="ab-meta">
+        ${where ? `<span>${esc(where)}</span>` : ''}
+        ${price ? `<span>${esc(price)}</span>` : ''}
+        <span><b>${b.new_listings || 0}</b> new · ${b.active_listings || 0} active listing${(b.active_listings || 0) === 1 ? '' : 's'}</span>
+      </div>
+    </header>
+    <div class="ab-row">
+      ${phone ? `<button class="chip mono" data-act="tmCopy" data-text="${esc(phone)}" title="Copy phone">${icon('copy', 12)} ${esc(abPhone(phone))}</button>` : '<span class="ab-nophone">No phone</span>'}
+      <span class="ab-call ${b.last_call_status ? '' : 'never'}" title="${esc(b.last_call_at ? fmtTime(b.last_call_at) : '')}">${esc(abCallLabel(b.last_call_status))}${b.last_call_at ? ` · ${esc(ago(b.last_call_at))}` : ''}${b.last_caller ? ` · ${esc(b.last_caller)}` : ''}</span>
+      ${url ? `<span class="grow"></span>${iconBtn('tmCopy', 'link', 'Copy profile link', 'ghost tiny', `data-text="${esc(url)}"`)}` : ''}
+    </div>
+    ${breeds.length ? `<div class="ab-breeds">${breeds.slice(0, 5).map((x) => `<button class="ab-tag" data-act="abBreed" data-v="${esc(x)}" title="Only ${esc(x)}">${esc(x)}</button>`).join('')}${breeds.length > 5 ? `<span class="faint small">+${breeds.length - 5}</span>` : ''}</div>` : ''}
+    ${
+      samples.length
+        ? `<div class="ab-pups">${samples
+            .map(
+              (s, k) => `<div class="ab-pup" data-pup="${esc(abKey(b))}:${k}">
+          ${pupImg(s)}
+          <div class="ab-pup-name">${esc(s.pet_name || 'No name')}</div>
+          <div class="ab-pup-sub">${esc([s.breed_name, abMoney(s.price_amount)].filter(Boolean).join(' · '))}</div>
+          ${s.listing_status && s.listing_status !== 'active' ? `<div class="ab-pup-st">${esc(s.listing_status)}</div>` : ''}
+        </div>`,
+            )
+            .join('')}</div>`
+        : ''
+    }
+  </article>`;
+}
+
+/** one breeder as a row (list view) */
+function abLine(b) {
+  const url = abProfile(b);
+  const phone = String(b.phone_number || '').trim();
+  const price = b.min_price || b.max_price ? (b.min_price === b.max_price || !b.max_price ? abMoney(b.min_price) : `${abMoney(b.min_price)} – ${abMoney(b.max_price)}`) : '';
+  const samples = b.samples || [];
+  const breeds = b.breeds || [];
+  return `<div class="ab-line">
+    <div class="ab-line-main">
+      <div class="ab-title">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open the breeder's profile">${esc(b.display_name || 'Unnamed breeder')}</a>` : `<b>${esc(b.display_name || 'Unnamed breeder')}</b>`}<span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span></div>
+      <div class="ab-meta">${[b.city, b.state_code].filter(Boolean).length ? `<span>${esc([b.city, b.state_code].filter(Boolean).join(', '))}</span>` : ''}${breeds.length ? `<span title="${esc(breeds.join(', '))}">${esc(breeds.slice(0, 2).join(', '))}${breeds.length > 2 ? ` +${breeds.length - 2}` : ''}</span>` : ''}</div>
+    </div>
+    <div>${phone ? `<button class="chip mono" data-act="tmCopy" data-text="${esc(phone)}" title="Copy phone">${icon('copy', 12)} ${esc(abPhone(phone))}</button>` : '<span class="ab-nophone">No phone</span>'}</div>
+    <div class="ab-call ${b.last_call_status ? '' : 'never'}" title="${esc([b.last_call_at ? fmtTime(b.last_call_at) : '', b.last_caller || ''].filter(Boolean).join(' · '))}">${esc(abCallLabel(b.last_call_status))}${b.last_call_at ? `<div class="faint small">${esc(ago(b.last_call_at))}</div>` : ''}</div>
+    <div class="ab-num">${esc(price || '–')}</div>
+    <div class="ab-num"><b>${b.new_listings || 0}</b> new<div class="faint small">${b.active_listings || 0} active</div></div>
+    <div class="ab-line-pups">${samples.slice(0, 4).map((s, k) => `<span class="ab-pupcell" data-pup="${esc(abKey(b))}:${k}">${pupImg(s)}</span>`).join('')}${samples.length > 4 ? `<span class="ab-more" data-pup-more="${esc(abKey(b))}">+${samples.length - 4}</span>` : ''}</div>
+    <div>${url ? iconBtn('tmCopy', 'link', 'Copy profile link', 'ghost tiny', `data-text="${esc(url)}"`) : ''}</div>
+  </div>`;
+}
+
+/* ---- puppy hover card ---- */
+const abKey = (b) => String(b.id ?? b.display_name ?? '');
+const abBreeder = (key) => (S.ab.data?.breeders || []).find((b) => abKey(b) === key);
+const abCap = (s) => String(s || '').replace(/[_-]+/g, ' ').toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+/** breeder key → { state: 'loading' | 'ok' | 'err', list, err } - full listing details from the portal */
+const abDetails = new Map();
+
+function abNeedDetails(b) {
+  const key = abKey(b);
+  if (abDetails.has(key) || b.id == null) return;
+  abDetails.set(key, { state: 'loading' });
+  api('GET', `/api/airbreed/listings?${new URLSearchParams({ breeder: b.id, name: b.display_name || '' })}`)
+    .then((list) => abDetails.set(key, { state: 'ok', list: list || [] }))
+    .catch((e) => abDetails.set(key, { state: 'err', err: e.message }))
+    .finally(() => abTipFor && document.body.contains(abTipFor) && abTipShow(abTipFor));
+}
+
+function abAge(iso) {
+  const born = new Date(iso);
+  if (isNaN(born)) return '';
+  const days = Math.floor((Date.now() - born.getTime()) / 864e5);
+  const when = born.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  if (days < 0) return `due ${when}`;
+  const age = days < 14 ? plural(days, 'day') : days < 7 * 16 ? plural(Math.floor(days / 7), 'week') : plural(Math.floor(days / 30.4), 'month');
+  return `${age} old <span class="faint">· born ${esc(when)}</span>`;
+}
+
+function abPupTip(b, s) {
+  const litter = /litter-of-(\d+)/i.exec(s.listing_slug || '')?.[1];
+  const st = String(s.listing_status || '').toLowerCase();
+  const where = [b.city, b.state_code || b.state].filter(Boolean).join(', ');
+  const det = abDetails.get(abKey(b));
+  const d = det?.state === 'ok' ? det.list.find((x) => x.source_id === s.source_id) : null;
+  const sex = d?.sex ? abCap(d.sex) : '';
+  const sexIc = /^f/i.test(sex) ? '♀' : /^m/i.test(sex) ? '♂' : '';
+  const rows = [
+    ['Status', st ? `<span class="ab-tip-st ${st === 'active' || st === 'for_sale' ? 'ok' : 'warn'}">${esc(abCap(st))}</span>` : ''],
+    ['Sex', sex ? `<span class="ab-tip-sex ${sexIc === '♀' ? 'f' : 'm'}">${sexIc}</span> ${esc(sex)}` : ''],
+    ['Age', d?.birthdate ? abAge(d.birthdate) : ''],
+    ['Litter', litter ? `${esc(litter)} puppies` : ''],
+    ['Listed', d?.published_at ? `${esc(ago(d.published_at))}` : S.ab.data?.date ? esc(abDay(S.ab.data.date)) : ''],
+    ['Call', s.call_status ? esc(abCap(s.call_status)) : ''],
+    ['Breeder', esc(b.display_name || '')],
+    ['Location', esc(where)],
+  ].filter(([, v]) => v);
+  const feats = d
+    ? [['vaccinated', 'Vaccinated'], ['health_guarantee', 'Health guarantee'], ['pedigree', 'Pedigree'], ['pickup', 'Pickup'], ['delivery', 'Local delivery']]
+        .filter(([k]) => d[k] !== null && d[k] !== undefined)
+        .map(([k, l]) => `<span class="ab-tip-feat ${d[k] ? 'yes' : 'no'}">${icon(d[k] ? 'check' : 'x', 11)}${l}</span>`)
+        .join('')
+    : '';
+  const stats = d ? [d.views != null ? plural(d.views, 'view') : '', d.likes != null ? plural(d.likes, 'like') : '', d.photos ? plural(d.photos, 'photo') : ''].filter(Boolean).join(' · ') : '';
+  const foot =
+    det?.state === 'loading' || (!det && b.id != null)
+      ? '<div class="ab-tip-foot faint"><span class="spin-dot"></span>Loading more details…</div>'
+      : det?.state === 'err'
+        ? `<div class="ab-tip-foot faint">More details unavailable: ${esc(det.err)}</div>`
+        : det?.state === 'ok' && !d
+          ? '<div class="ab-tip-foot faint">No more details on the portal (the listing may no longer be active).</div>'
+          : '';
+  return `<div class="ab-tip-head">${pupImg(s)}<div class="ab-tip-who">
+      <div class="ab-tip-name">${esc(s.pet_name || 'No name')}${d?.premium ? '<span class="ab-tip-prem">Premium</span>' : ''}</div>
+      <div class="ab-tip-breed">${esc(s.breed_name || 'Breed not given')}</div>
+      <div class="ab-tip-price">${esc(abMoney(s.price_amount) || 'No price')}</div>
+    </div></div>
+    ${d?.title ? `<div class="ab-tip-title2">${esc(d.title)}</div>` : ''}
+    <dl class="ab-tip-rows">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+    ${feats ? `<div class="ab-tip-feats">${feats}</div>` : ''}
+    ${stats ? `<div class="ab-tip-stats">${esc(stats)}</div>` : ''}
+    ${foot}`;
+}
+
+function abMoreTip(b) {
+  const rest = (b.samples || []).slice(4);
+  return `<div class="ab-tip-title">${plural(rest.length, 'more puppy', 'more puppies')} from ${esc(b.display_name || 'this breeder')}</div>
+    <div class="ab-tip-list">${rest
+      .map((s) => `<div class="ab-tip-item">${pupImg(s)}<div class="ab-tip-who"><div class="ab-tip-name">${esc(s.pet_name || 'No name')}</div><div class="ab-tip-breed">${esc([s.breed_name, abMoney(s.price_amount)].filter(Boolean).join(' · '))}</div></div></div>`)
+      .join('')}</div>
+    <div class="ab-tip-foot faint">Switch to Grid to see every puppy.</div>`;
+}
+
+let abTipFor = null;
+function abTipHide() {
+  abTipFor = null;
+  document.getElementById('abTip')?.classList.remove('show');
+}
+function abTipShow(anchor) {
+  const more = anchor.dataset.pupMore;
+  const m = /^(.*):(\d+)$/.exec(anchor.dataset.pup ?? '');
+  const b = abBreeder(more ?? m?.[1]);
+  const s = m ? b?.samples?.[Number(m[2])] : null;
+  if (!b || (!more && !s)) return abTipHide();
+  if (s) abNeedDetails(b);
+  let tip = document.getElementById('abTip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'abTip';
+    tip.className = 'ab-tip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+  }
+  abTipFor = anchor;
+  tip.innerHTML = s ? abPupTip(b, s) : abMoreTip(b);
+  tip.classList.add('show');
+  const r = anchor.getBoundingClientRect();
+  const w = tip.offsetWidth, h = tip.offsetHeight, gap = 8;
+  const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8));
+  const below = r.bottom + gap + h <= innerHeight - 8 || r.top - gap - h < 8;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${below ? r.bottom + gap : Math.max(8, r.top - gap - h)}px`;
+}
+document.addEventListener('mouseover', (e) => {
+  const a = e.target.closest?.('[data-pup], [data-pup-more]');
+  if (a === abTipFor) return;
+  if (a) abTipShow(a);
+  else if (abTipFor) abTipHide();
+});
+addEventListener('scroll', () => abTipFor && abTipHide(), true);
+addEventListener('mousedown', () => abTipFor && abTipHide(), true);
+
+function abResultsHtml() {
+  const shown = abFiltered();
+  const all = S.ab.data?.breeders || [];
+  const n = abActiveFilters();
+  const listings = shown.reduce((k, b) => k + (b.new_listings || 0), 0);
+  const list = S.ab.view === 'list';
+  const viewSeg = `<div class="seg" role="group" aria-label="View">${[['grid', 'Grid', 'home'], ['list', 'List', 'table']].map(([v, l, ic]) => `<button data-act="abView" data-v="${v}" class="${S.ab.view === v ? 'on' : ''}">${icon(ic, 13)} ${l}</button>`).join('')}</div>`;
+  return `<div class="ab-count"><span>Showing <b>${shown.length}</b> of ${plural(all.length, 'breeder')} · ${plural(listings, 'new listing')}${S.ab.f.phone === 'no' ? ' · <span class="faint">without a phone number</span>' : ''}</span>${n ? btn('abClear', `Clear ${plural(n, 'filter')}`, { cls: 'tiny ghost', ic: 'x' }) : ''}<span class="grow"></span>${viewSeg}</div>
+    ${
+      shown.length
+        ? list
+          ? `<div class="ab-lines"><div class="ab-line ab-line-head"><div>Breeder</div><div>Phone</div><div>Last call</div><div>Price</div><div>Listings</div><div>Puppies</div><div></div></div>${shown.map(abLine).join('')}</div>`
+          : `<div class="ab-grid">${shown.map(abCard).join('')}</div>`
+        : empty('search', all.length ? 'No breeder matches these filters' : 'No breeders on this day', all.length ? 'Loosen a filter, or clear them all.' : 'Pick another day above.', all.length ? btn('abClear', 'Clear filters', { cls: 'small' }) : '', true)
+    }`;
+}
+
+function abLoginView() {
+  const s = S.ab;
+  return `<div class="ab-login panel">
+      <div class="ab-login-icon">${icon('lock', 22)}</div>
+      <h2>Sign in to Airbreed</h2>
+      <p class="muted">Use your Airbreed portal account to see the new and updated Lancaster Puppies breeders and their listings.</p>
+      <label class="field"><span class="label">Email</span><input type="email" data-ab-login="email" autocomplete="username" value="${esc(s.loginEmail || '')}"></label>
+      <label class="field"><span class="label">Password</span><input type="password" data-ab-login="password" autocomplete="current-password"></label>
+      ${s.err ? `<p class="err small" style="margin:10px 0 0">${esc(s.err)}</p>` : ''}
+      ${btn('abLogin', s.signingIn ? 'Signing in…' : 'Sign in', { cls: 'primary', attrs: s.signingIn ? 'disabled' : '' })}
+      <p class="faint small" style="margin:14px 0 0">${icon('shield', 12)} Your password is never saved. Only the login session is kept, encrypted for your Windows user on this PC.${s.session?.portal ? ` Portal: ${esc(s.session.portal.replace(/^https?:\/\//, ''))}` : ''}</p>
+    </div>`;
+}
+
+function viewBreeders() {
+  const s = S.ab;
+  if (!s.session) return `<div class="page">${pageHead('Breeders', 'New & updated breeders from the Airbreed portal.')}<div class="page-body"><div class="skel" style="height:220px;max-width:420px;margin:40px auto"></div></div></div>`;
+  if (!s.session.signedIn) return `<div class="page">${pageHead('Breeders', 'New & updated breeders from the Airbreed portal.')}<div class="page-body">${abLoginView()}</div></div>`;
+  const d = s.data;
+  const f = s.f;
+  const days = d?.days || [];
+  const all = d?.breeders || [];
+  const pick = (k, label) => {
+    const o = abOptions(k).find((x) => String(x.value) === String(k === 'day' ? s.date : f[k]));
+    return `<div class="field"><span class="label">${label}</span>${pickBtn(o ? esc(o.label) : '', `data-act="abPick" data-k="${k}"`)}</div>`;
+  };
+  const seg = (k, list) => `<div class="seg" role="group">${list.map(([v, l]) => `<button data-act="abSeg" data-k="${k}" data-v="${esc(v)}" class="${f[k] === v ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>`;
+  const dayIdx = days.findIndex((x) => x.day === s.date);
+  const sum = d?.summary || {};
+  const withPhone = all.filter((b) => String(b.phone_number || '').trim()).length;
+  const user = s.session.user || {};
+  const head = pageHead(
+    'Breeders',
+    'New & updated breeders from the Airbreed portal, with their listings of the day.',
+    `<span class="faint small" title="${esc(user.email || '')}">${esc(user.name || user.email || 'Signed in')}</span>${btn('abLogout', 'Sign out', { cls: 'ghost small' })}`,
+  );
+  const top = `<div class="ab-top">
+      <span class="ab-srcname">${icon('globe', 14)} Lancaster Puppies</span>
+      <div class="ab-day">
+        ${iconBtn('abDayStep', 'chevL', 'Day before', 'ghost small', `data-d="1" ${dayIdx >= 0 && dayIdx < days.length - 1 ? '' : 'disabled'}`)}
+        <div class="ab-daypick">${pickBtn(`<b>${esc(abDay(s.date))}</b>${days[dayIdx] ? ` <span class="faint">· +${days[dayIdx].new_breeders} breeders · +${days[dayIdx].new_listings} listings</span>` : ''}`, 'data-act="abPick" data-k="day"', 'Pick a day')}</div>
+        ${iconBtn('abDayStep', 'chevR', 'Day after', 'ghost small', `data-d="-1" ${dayIdx > 0 ? '' : 'disabled'}`)}
+      </div>
+      <span class="grow"></span>
+      ${btn('abRefresh', s.loading ? 'Loading…' : 'Refresh', { cls: 'small', ic: 'refresh', attrs: s.loading ? 'disabled' : '' })}
+    </div>`;
+  const tiles = `<div class="ab-tiles">
+      <div class="ab-tile"><span>New breeders</span><b>${sum.new_breeders ?? '–'}</b></div>
+      <div class="ab-tile"><span>Updated breeders</span><b>${sum.updated_breeders ?? '–'}</b></div>
+      <div class="ab-tile"><span>New listings</span><b>${sum.new_listings ?? '–'}</b></div>
+      <div class="ab-tile"><span>With a phone number</span><b>${d ? `${withPhone}<small> / ${all.length}</small>` : '–'}</b></div>
+    </div>`;
+  const filters = `<div class="ab-filters panel">
+      <label class="field ab-search"><span class="label">Search</span><input data-abf="q" value="${esc(f.q)}" placeholder="Breeder, city, breed, puppy name, phone…"></label>
+      ${pick('state', 'State')}
+      ${pick('breed', 'Breed')}
+      ${pick('call', 'Last call')}
+      <label class="field"><span class="label">Price ($)</span><span class="ab-price"><input type="number" min="0" data-abf="minPrice" value="${esc(f.minPrice)}" placeholder="Min"><span class="faint">–</span><input type="number" min="0" data-abf="maxPrice" value="${esc(f.maxPrice)}" placeholder="Max"></span></label>
+      ${pick('sort', 'Sort')}
+      <div class="ab-segs">
+        <div><span class="label">Breeder</span>${seg('kind', [['all', 'All'], ['new', 'New'], ['updated', 'Updated']])}</div>
+        <div><span class="label">Phone</span>${seg('phone', [['any', 'Any'], ['yes', 'Has phone'], ['no', 'No phone']])}</div>
+        <div><span class="label">New listings</span>${seg('listings', [['any', 'Any'], ['2', '2+'], ['5', '5+']])}</div>
+      </div>
+    </div>`;
+  let body;
+  if (s.err) body = `<div class="note bad-note">${icon('alert', 16)}<span>${esc(s.err)}</span>${btn('abRefresh', 'Try again', { cls: 'small' })}</div>`;
+  else if (!d) body = `<div class="ab-grid">${'<div class="skel" style="height:230px"></div>'.repeat(4)}</div>`;
+  else body = `<div id="abResults">${abResultsHtml()}</div>`;
+  return `<div class="page">${head}<div class="page-body ab-page${s.loading && d ? ' ab-busy' : ''}" data-keep-scroll="body">${top}${tiles}${filters}${body}</div></div>`;
+}
+
+/** the choices of one picker (day, state, breed, last call, sort), with how many breeders each has */
+function abOptions(k) {
+  const all = S.ab.data?.breeders || [];
+  const count = (fn) => all.filter(fn).length;
+  const side = (n) => `<span>${n}</span>`;
+  if (k === 'day')
+    return (S.ab.data?.days || [{ day: S.ab.date }]).map((x) => ({ value: x.day, label: abDay(x.day), side: x.new_breeders !== undefined ? `<span>+${x.new_breeders} breeders · +${x.new_listings} listings</span>` : '' }));
+  if (k === 'state') {
+    const names = new Map();
+    for (const b of all) if (b.state_code) names.set(b.state_code, b.state || names.get(b.state_code) || b.state_code);
+    const list = [...names].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+    return [{ value: '', label: `All states (${list.length})`, side: side(all.length) }, ...list.map(([code, name]) => ({ value: code, label: name && name !== code ? `${name} (${code})` : code, side: side(count((b) => b.state_code === code)) }))];
+  }
+  if (k === 'breed') {
+    const has = (b, x) => (b.breeds || []).includes(x) || (b.samples || []).some((s) => s.breed_name === x);
+    const list = [...new Set(all.flatMap((b) => [...(b.breeds || []), ...(b.samples || []).map((x) => x.breed_name)]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    return [{ value: '', label: `All breeds (${list.length})`, side: side(all.length) }, ...list.map((x) => ({ value: x, label: x, side: side(count((b) => has(b, x))) }))];
+  }
+  if (k === 'call') {
+    const list = [...new Set(all.map((b) => b.last_call_status).filter(Boolean))].sort();
+    return [
+      { value: 'any', label: 'Any', side: side(all.length) },
+      { value: 'never', label: 'Never called', side: side(count((b) => !b.last_call_status)) },
+      ...list.map((x) => ({ value: x, label: abCallLabel(x), side: side(count((b) => b.last_call_status === x)) })),
+    ];
+  }
+  return [['newest', 'New first'], ['listings', 'Most new listings'], ['active', 'Most active listings'], ['priceLow', 'Price: low to high'], ['priceHigh', 'Price: high to low'], ['name', 'Name A–Z'], ['state', 'State, city']].map(([value, label]) => ({ value, label }));
+}
+
+/** a filter changed: redraw only the results (keeps the cursor in the search box) */
+function onAbFilter(el) {
+  S.ab.f[el.dataset.abf] = el.value;
+  localStorage.setItem(AB_FILTERS_KEY, JSON.stringify(S.ab.f));
+  const r = $('#abResults');
+  if (r) r.innerHTML = abResultsHtml();
+  else render();
+}
+
+Object.assign(ACT, {
+  abLogin: async () => {
+    const email = $('[data-ab-login="email"]')?.value || '';
+    const password = $('[data-ab-login="password"]')?.value || '';
+    S.ab.loginEmail = email;
+    S.ab.signingIn = true;
+    S.ab.err = '';
+    render();
+    try {
+      S.ab.session = await api('POST', '/api/airbreed/login', { email, password });
+      S.ab.signingIn = false;
+      toast('Signed in to Airbreed');
+      await abLoad();
+    } catch (e) {
+      S.ab.signingIn = false;
+      S.ab.err = e.message;
+      render();
+      $('[data-ab-login="password"]')?.focus();
+    }
+  },
+  abLogout: async () => {
+    S.ab.session = await api('POST', '/api/airbreed/logout');
+    S.ab.data = null;
+    S.ab.err = '';
+    render();
+  },
+  abRefresh: () => abLoad(),
+  abPick: (el) => {
+    const k = el.dataset.k;
+    const opts = abOptions(k);
+    openListPicker(el, {
+      items: opts.map((o) => ({ ...o, text: o.label, html: (q) => markMatch(o.label, q) })),
+      value: k === 'day' ? S.ab.date : S.ab.f[k],
+      search: k === 'state' || k === 'breed' || k === 'call',
+      searchLabel: { state: 'Search states…', breed: 'Search breeds…', call: 'Search…' }[k],
+      minWidth: k === 'day' ? 360 : 260,
+      onPick: (v) => {
+        if (k === 'day') {
+          if (v === S.ab.date) return;
+          S.ab.date = v;
+          return abLoad();
+        }
+        S.ab.f[k] = v;
+        localStorage.setItem(AB_FILTERS_KEY, JSON.stringify(S.ab.f));
+        render();
+      },
+    });
+  },
+  abView: (el) => {
+    S.ab.view = el.dataset.v === 'list' ? 'list' : 'grid';
+    localStorage.setItem('lancaster.abView', S.ab.view);
+    render();
+  },
+  abDayStep: (el) => {
+    const days = S.ab.data?.days || [];
+    const i = days.findIndex((x) => x.day === S.ab.date) + Number(el.dataset.d);
+    if (!days[i]) return;
+    S.ab.date = days[i].day;
+    return abLoad();
+  },
+  abSeg: (el) => {
+    S.ab.f[el.dataset.k] = el.dataset.v;
+    localStorage.setItem(AB_FILTERS_KEY, JSON.stringify(S.ab.f));
+    render();
+  },
+  abBreed: (el) => {
+    S.ab.f.breed = el.dataset.v;
+    localStorage.setItem(AB_FILTERS_KEY, JSON.stringify(S.ab.f));
+    render();
+  },
+  abClear: () => {
+    S.ab.f = { ...AB_DEFAULT_F, sort: S.ab.f.sort };
+    localStorage.setItem(AB_FILTERS_KEY, JSON.stringify(S.ab.f));
+    render();
+  },
+});
+
+const VIEWS = { breeders: viewBreeders, home: viewHome, sites: viewSites, flows: viewFlows, rules: viewRules, data: viewData, configs: viewConfigs, runs: viewRuns, proxy: viewProxy, variants: viewVariants, tempmail: viewTempMail };
 
 /** the floating "Live run" window: only the live panel, nothing else */
 async function bootPanel() {

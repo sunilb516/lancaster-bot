@@ -286,6 +286,40 @@ console.log('\n6) Manual control of a running iteration');
   check(!usedAt(run2.identity!.email) && !!usedAt(run.identity!.email), 'inbox of the failed run stays unused; the successful one is used');
 }
 
+// ---------- 7. Airbreed portal: sign in, Lancaster breeders, expired login ----------
+console.log('\n7) Airbreed portal (mock)');
+{
+  const { startMockAirbreed } = await import('./mock-airbreed');
+  const portal = await startMockAirbreed();
+  process.env.AIRBREED_APP_URL = portal.url;
+  const ab = await import('../src/airbreed');
+  check(!(await ab.status()).signedIn, 'not signed in at first');
+  const wrong = await ab.login(portal.email, 'nope').then(() => '', (e: Error) => e.message);
+  check(/wrong email or password/i.test(wrong), `wrong password → "${wrong}"`);
+  const st = await ab.login(portal.email, portal.password);
+  check(st.signedIn && st.user?.email === portal.email, 'signs in through the NextAuth credentials flow (csrf → callback → session)');
+  const data = await ab.newBreeders();
+  const q = portal.queries.at(-1)!;
+  check(q.source === 'lancaster', 'asks for Lancaster Puppies breeders (source=lancaster) by default');
+  check(data.breeders.length === 4 && data.breeders.every((b: any) => b.lancaster_profile_url) && data.days.length === 30, `got ${data.breeders.length} breeders with their listings and the 30-day list`);
+  const saved = fs.readFileSync(path.join(tmp, 'airbreed.bin'), 'utf8');
+  check(!saved.includes(portal.password) && !/tok[a-z0-9]+/.test(Buffer.from(saved, 'base64').toString('latin1')), 'session saved encrypted (DPAPI); the password is never saved');
+  await ab.newBreeders({ date: data.days[3].day, source: 'all' });
+  check(portal.queries.at(-1)!.date === data.days[3].day && portal.queries.at(-1)!.source === 'all', 'another day / source is asked for as chosen');
+  const amos = data.breeders.find((b: any) => b.id === 101);
+  const det = await ab.breederListings(101, amos.display_name);
+  const first = det.find((d) => d.source_id === amos.samples[0].source_id);
+  check(det.length === amos.samples.length && !!first?.sex && !!first?.birthdate && first?.vaccinated === true, `puppy details for the hover card: ${det.length} listings with sex, birthdate, vaccinated...`);
+  check(det.every((d) => !d.source_id.startsWith('dj')), "another breeder with a matching name isn't mixed in");
+  const before = portal.queries.length;
+  await ab.breederListings(101, amos.display_name);
+  check(portal.queries.length === before, 'details are cached (no second portal call)');
+  portal.expireAll();
+  const exp = await ab.newBreeders().then(() => '', (e: Error) => e.message);
+  check(/login expired/i.test(exp) && !(await ab.status()).signedIn && !fs.existsSync(path.join(tmp, 'airbreed.bin')), 'expired login → "sign in again", saved session removed');
+  portal.close();
+}
+
 mock.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');
