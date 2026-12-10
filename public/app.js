@@ -584,6 +584,7 @@ function connectEvents() {
       await Promise.all([refreshRuns(), loadTempMail().catch(() => {})]); // inboxes may have been marked used
       if (S.tab === 'runs' || S.tab === 'home') render();
       else renderNav();
+      if (S.tab === 'breeders') Promise.all([abLoadVisits(), loadDatasets().catch(() => {})]).then(() => S.tab === 'breeders' && !$('.ipick-pop') && abRedrawResults()); // "Done" badges of breeder runs
     }, 600);
   });
   es.addEventListener('live', (e) => onLive(JSON.parse(e.data)));
@@ -1350,6 +1351,7 @@ function ruleCard(r, i) {
           { id: 'retry', name: 'Click the same button again' },
           { id: 'login', name: 'Log in with the same email + password, continue' },
           { id: 'fail', name: 'Fail the run' },
+          { id: 'pause', name: 'Pause the run for you' },
           { id: 'acceptTerms', name: 'Tick all boxes, click Continue' },
           { id: 'jobInfo', name: 'Pick the job again, Continue, “This information is correct”' },
           { id: 'clickContinue', name: 'Click Continue' },
@@ -1369,7 +1371,8 @@ function ruleCard(r, i) {
     ${r.action === 'success' ? `<p class="muted" style="margin-top:10px">The run is green only once this shows up. If it doesn't within <b>Wait</b> ms, the run fails. Turn this rule off for sites that don't have this page.</p>` : ''}
     ${r.action === 'login' ? `<p class="muted" style="margin-top:10px">Clicks the “log in” link in the message, enters the run's email + password, clicks Log In, confirms the “Yes, I'm fit to…” prompt, then carries on with the next step. If it gets stuck, the run pauses for you (visible browser).</p>` : ''}
     ${r.action === 'fail' ? `<label class="flag" style="margin-top:12px"><input type="checkbox" data-r="markEmailUsed" ${r.markEmailUsed ? 'checked' : ''}> Also mark the run's Temp mail inbox <b>used</b> (the address can't be used again, e.g. the account was put on hold)</label>` : ''}
-    ${r.detect.kind === 'text' && (r.action === 'fail' || r.action === 'success') ? `<p class="muted small" style="margin-top:8px">Caught even when it only shows for a moment (a toast), on any page of the run.</p>` : ''}
+    ${r.action === 'pause' ? `<p class="muted" style="margin-top:10px">The run stops where it is - like pressing <b>Take over</b> - and the live panel comes up. Sort it out in the browser (or use <b>Switch email</b>), then press <b>Resume auto</b>. It is watched on every page, whatever “Check after” says.</p>` : ''}
+    ${r.detect.kind === 'text' && (r.action === 'fail' || r.action === 'success' || r.action === 'pause') ? `<p class="muted small" style="margin-top:8px">Caught even when it only shows for a moment (a toast), on any page of the run.</p>` : ''}
     ${r.action === 'regenerate' ? `<div class="field" style="margin-top:14px"><span class="label">Regenerate</span><div class="regen">${REGEN_FIELDS.map((f) => `<label><input type="checkbox" data-rregen="${f}" ${r.regenerate.includes(f) ? 'checked' : ''}>${esc(S.FT[f].label)}</label>`).join('')}</div></div>` : ''}
   </div>`;
 }
@@ -1428,11 +1431,10 @@ function dsReady(c) {
  * Test data: the number of runs is 1 … the rows ready in the set. `reset` (new setup, another set or row choice)
  * sets it to every ready row; otherwise it only comes down when fewer rows are ready than it says.
  */
-function fitRunCount(c, reset = false) {
-  if (c.dataSource !== 'dataset') return;
-  const ready = dsReady(c);
-  const n = Number(c.count) || 0;
-  c.count = reset || n <= 0 ? ready : Math.min(n, ready);
+/** test data: no run count to set - a run takes every unused row (breeder runs: one row per picked breeder) */
+function fitRunCount(c) {
+  if (c.dataSource === 'dataset') c.count = 0;
+  else if (!(Number(c.count) >= 1)) c.count = 1;
 }
 const defaultPacing = () => ({ enabled: true, stepMinMs: 600, stepMaxMs: 1600, typeMinMs: 10, typeMaxMs: 30, afterClickMinMs: 1500, afterClickMaxMs: 3500 });
 
@@ -1496,9 +1498,8 @@ function checklist(path, items, { search = false, height = 220, cols = 2 } = {})
 const countText = (n, total) => (n ? `${n} of ${total}` : `All ${total}`);
 
 function startLabel(c) {
-  const n = Number(c.count) || 0;
-  if (c.dataSource === 'dataset' && n <= 0) return 'Start all ready rows';
-  return `Start ${plural(n, 'run')}`;
+  if (c.dataSource === 'dataset') return c.datasetId ? `Start ${plural(dsReady(c), 'run')}` : 'Start runs';
+  return `Start ${plural(Number(c.count) || 0, 'run')}`;
 }
 
 const setting = (title, desc, content) => `<section class="setting"><div class="setting-label"><h4>${title}</h4>${desc ? `<p>${desc}</p>` : ''}</div><div class="setting-body">${content}</div></section>`;
@@ -1539,7 +1540,7 @@ function configForm() {
       ${setting('Execution', `Every run opens a fresh, isolated browser profile. ${cat.fingerprintsUsed} of ${cat.fingerprintPoolSize} profile combinations used so far.`, `<div class="grid3">
         ${
           c.dataSource === 'dataset'
-            ? inp('count', 'Number of runs', 'number', `min="1" max="${Math.max(1, dsReady(c))}"`, c.datasetId ? `1 - ${dsReady(c)} (${plural(dsReady(c), 'row')} ready in the set)` : 'Choose a test-data set below')
+            ? `<div class="field"><span class="label">Runs</span><div class="runs-auto">${c.datasetId ? `<b>${plural(dsReady(c), 'run')}</b><br><span class="faint small">one per unused test-data row</span>` : '<span class="faint">Choose a test-data set below</span>'}</div><div class="cell-hint">Breeder runs use one row per breeder you pick.</div></div>`
             : inp('count', 'Number of runs', 'number', 'min="1" max="10000"')
         }
         ${sel('browserChannel', 'Browser', BROWSER_OPTS().map(([v, l]) => [v, l]))}
@@ -1635,14 +1636,6 @@ function onCfgEdit(el) {
       S.configDirty = true;
       return render();
     }
-    if (path === 'count' && c.dataSource === 'dataset') {
-      // never more than the rows ready in the set (a blank / 0 box becomes 1 when the setup is saved)
-      const ready = dsReady(c);
-      if (ready && c.count > ready) {
-        c.count = ready;
-        el.value = ready;
-      }
-    }
     if (path === 'count') {
       const b = $('[data-act=startRun]');
       if (b) b.innerHTML = `${icon('play', 15)}${startLabel(c)}`;
@@ -1691,10 +1684,7 @@ async function saveConfig(silent = false) {
   // no longer offered in the setup: one run at a time, and the result-page rules decide success
   S.config.concurrency = 1;
   S.config.success = { kind: 'none', value: '', timeoutMs: S.config.success?.timeoutMs ?? 15000 };
-  if (S.config.dataSource === 'dataset') {
-    const ready = dsReady(S.config);
-    if (ready) S.config.count = Math.max(1, Math.min(ready, Number(S.config.count) || 1));
-  }
+  fitRunCount(S.config); // test data: every unused row, no count
   S.config = await api('POST', '/api/configs', S.config);
   S.configDirty = false;
   await loadConfigs();
@@ -1756,7 +1746,7 @@ function batchView(b) {
   return `<div class="detail-head">
       <div class="dh-main">
         <div class="row" style="gap:10px"><h2 class="page-title" style="font-size:17px">${b.dryRun ? 'Dry run · ' : ''}${esc(b.configName)}</h2>${pill(b.status)}${running && b.paused ? '<span class="pill warn">Paused</span>' : ''}</div>
-        <div class="dh-meta"><span>${esc(b.flowName)}</span><span class="dot-sep">${esc(b.siteName)}</span>${b.datasetName ? `<span class="dot-sep">Test data: ${esc(b.datasetName)}</span>` : ''}${b.network === 'proxy' ? '<span class="dot-sep">Via proxy</span>' : ''}${b.browser ? `<span class="dot-sep">${esc(browserLabel(b.browser))}</span>` : ''}<span class="dot-sep">${fmtTime(b.startedAt)}</span><span class="dot-sep">${duration(b.startedAt, b.finishedAt)}</span></div>
+        <div class="dh-meta"><span>${esc(b.flowName)}</span><span class="dot-sep">${esc(b.siteName)}</span>${b.breeders ? `<span class="dot-sep">${plural(b.breeders, 'breeder')} from Airbreed</span>` : ''}${b.datasetName ? `<span class="dot-sep">Test data: ${esc(b.datasetName)}</span>` : ''}${b.network === 'proxy' ? '<span class="dot-sep">Via proxy</span>' : ''}${b.browser ? `<span class="dot-sep">${esc(browserLabel(b.browser))}</span>` : ''}<span class="dot-sep">${fmtTime(b.startedAt)}</span><span class="dot-sep">${duration(b.startedAt, b.finishedAt)}</span></div>
       </div>
       <div class="dh-actions">
         ${running && !b.dryRun ? (b.paused ? btn('resumeBatch', 'Resume', { cls: 'primary', ic: 'play', title: 'The runs you paused go on, and new runs start again' }) : btn('pauseBatch', 'Pause', { ic: 'pause', title: 'No new run starts, and the runs going now wait at their current step' })) : ''}
@@ -1795,7 +1785,7 @@ function runRow(r) {
   const row = `<tr class="clickable ${open ? 'open' : ''}" data-act="toggleRun" data-idx="${r.index}">
     <td class="num"><span class="caret">${icon('chevR', 12)}</span>${r.index + 1}</td>
     <td>${pill(r.status)}</td>
-    <td>${i ? `<div class="cell-main">${esc([i.firstName, i.lastName].filter(Boolean).join(' '))}</div><div class="cell-sub">${esc(i.email)}</div>` : '<span class="faint">-</span>'}</td>
+    <td>${i ? `<div class="cell-main">${esc([i.firstName, i.lastName].filter(Boolean).join(' '))}</div><div class="cell-sub">${esc(i.email)}</div>` : '<span class="faint">-</span>'}${r.breeder ? `<div class="cell-sub run-breeder" title="${esc(r.breeder.url)}">${icon('users', 11)} ${esc(r.breeder.name)}${r.breederVisitedAt ? ' · profile opened' : ''}</div>` : ''}</td>
     <td class="mono">${esc(i?.otp ?? '')}</td>
     <td class="mono muted" style="font-size:11.5px">${esc(r.fingerprint?.key ?? '')}${r.proxy ? `<div class="cell-sub" title="${esc(r.proxy.label)}">via ${esc(r.proxy.ip ? `${r.proxy.ip} ${r.proxy.country || ''}` : 'proxy')}</div>` : ''}</td>
     <td class="cell-err">${r.failedStep !== undefined ? `<b>Step ${r.failedStep + 1}:</b> ` : ''}${esc(r.error ?? '')}${
@@ -2472,7 +2462,7 @@ const ACT = {
     if (c.dataSource === 'dataset' && !c.datasetId) throw new Error('Choose a test-data set under Account data');
     const what =
       c.dataSource === 'dataset'
-        ? `${Number(c.count) > 0 ? `Up to ${c.count}` : 'All ready'} rows from <b>${esc(S.datasets.find((x) => x.id === c.datasetId)?.name ?? 'test data')}</b>`
+        ? `<b>${plural(dsReady(c), 'run')}</b> (every unused row of <b>${esc(S.datasets.find((x) => x.id === c.datasetId)?.name ?? 'test data')}</b>)`
         : `<b>${plural(Number(c.count) || 0, 'run')}</b>`;
     if (!(await ask('Start registration runs?', `${what} will run on <b>${esc(siteName(c.siteId))}</b>. Each run submits the form and creates an account.`, { confirmText: 'Start runs' }))) return;
     await startBatch({ configId: c.id, dryRun: false });
@@ -3198,7 +3188,7 @@ function renderLive() {
       }
       <dl class="ld-facts">
         <dt>IP</dt><dd class="mono">${esc(ip)}</dd>
-        <dt>Email</dt><dd>${esc(id.email || '-')}</dd>
+        <dt>Email</dt><dd class="ld-email"><span>${esc(id.email || '-')}</span>${running && id.email ? `<button class="btn tiny" data-live="switchEmail" title="Go on with another Temp mail inbox">${icon('mail', 12)}Switch email</button>` : ''}</dd>
         <dt>Name</dt><dd>${esc(name || '-')}</dd>
         <dt>Job</dt><dd>${esc([id.jobStatus, id.jobTitle].filter(Boolean).join(' · ') || '-')}</dd>
         ${r.proxy ? `<dt>Proxy</dt><dd class="mono small">${esc(r.proxy.label)}</dd>` : ''}
@@ -3229,6 +3219,44 @@ function renderLive() {
   fp?.addEventListener('toggle', () => (LIVE.fpOpen = fp.open));
 }
 
+/** live panel "Switch email": pick an unused Temp mail inbox (or make a new one) for this run */
+async function liveSwitchEmail(anchor, d) {
+  const list = await api('GET', '/api/tempmail').catch(() => []);
+  const cur = String(d.run.identity?.email || '').toLowerCase();
+  const inboxes = list.filter((a) => !a.usedAt && a.address.toLowerCase() !== cur);
+  openInboxPicker(anchor, {
+    inboxes,
+    allowNew: true,
+    emptyText: 'No other unused inboxes - make a new one below',
+    onPick: async (v) => {
+      const fresh = v === '__new';
+      const to = fresh ? 'a <b>new</b> Temp mail inbox' : `<b class="mono">${esc(v)}</b>`;
+      const res = await askSwitchEmail(d.run.identity.email, to);
+      if (!res) return;
+      await guard(async () => {
+        const r = await api('POST', `/api/runs/${d.batchId}/email`, { index: d.run.index, email: fresh ? undefined : v, fresh, burnOld: res.burnOld });
+        toast(`Run #${d.run.index + 1} now uses ${r.email}`);
+      })();
+    },
+  });
+}
+
+/** confirm dialog with a "don't use the old address again" box (ticked: the old one is marked used) */
+async function askSwitchEmail(old, toHtml) {
+  const id = `burn${Date.now()}`;
+  let burnOld = true; // the dialog is gone once ask() answers: keep the box's state as it changes
+  const onChange = (e) => e.target.id === id && (burnOld = e.target.checked);
+  document.addEventListener('change', onChange, true);
+  const ok = await ask(
+    'Switch this run’s email?',
+    `The run goes on with ${toHtml} instead of <b class="mono">${esc(old)}</b>. It pauses at the email step - press <b>Resume auto</b> to type the new address (its code is read from the new inbox).
+    <label class="flag" style="margin-top:10px"><input type="checkbox" id="${id}" checked> Don't use <span class="mono">${esc(old)}</span> again (mark it used)</label>`,
+    { confirmText: 'Switch email' },
+  );
+  document.removeEventListener('change', onChange, true);
+  return ok ? { burnOld } : null;
+}
+
 async function onLiveClick(e) {
   const b = e.target.closest('[data-live]');
   if (!b || b.disabled) return;
@@ -3241,6 +3269,7 @@ async function onLiveClick(e) {
     S.batch = await api('GET', `/api/runs/${d.batchId}`).catch(() => null);
     return setTab('runs');
   }
+  if (act === 'switchEmail') return liveSwitchEmail(b, d);
   if (act === 'stopBatch') {
     if (!(await ask('Stop this batch?', 'Every open run is closed and counted as failed, and the rest are not started.', { confirmText: 'Stop batch', danger: true }))) return;
     return guard(() => api('POST', `/api/runs/${d.batchId}/stop`))();
@@ -3829,7 +3858,7 @@ function maybeStartTour() {
 // ======================= BREEDERS (Airbreed portal, read only) =======================
 const AB_FILTERS_KEY = 'lancaster.abFilters2';
 // by default only breeders without a phone number (the ones still to be found)
-const AB_DEFAULT_F = { q: '', state: '', breed: '', kind: 'all', phone: 'no', call: 'any', minPrice: '', maxPrice: '', listings: 'any', sort: 'newest' };
+const AB_DEFAULT_F = { q: '', state: '', breed: '', kind: 'all', phone: 'no', call: 'any', minPrice: '', maxPrice: '', listings: 'any', done: 'any', sort: 'newest' };
 S.ab = {
   session: null, // { signedIn, user, portal }
   data: null, // the portal's answer for the shown day
@@ -3838,6 +3867,9 @@ S.ab = {
   signingIn: false,
   source: 'lancaster', // Lancaster Puppies only
   view: localStorage.getItem('lancaster.abView') === 'grid' ? 'grid' : 'list', // list unless grid was picked
+  sel: new Map(), // breeders picked for a run: key → { id, name, url } (kept when the day changes)
+  visits: new Map(), // breeder id → its successful run (account made, profile opened)
+  cfg: localStorage.getItem('lancaster.abConfig') || '', // bot setup used for breeder runs
   date: '',
   f: (() => {
     try {
@@ -3859,7 +3891,17 @@ function pupArt(seed) {
 const pupImg = (s) =>
   `<div class="ab-img">${pupArt(s.source_id || s.listing_slug || s.pet_name)}${s.profile_image_url ? `<img src="${esc(s.profile_image_url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
 
+async function abLoadVisits() {
+  try {
+    S.ab.visits = new Map((await api('GET', '/api/airbreed/visits')).map((v) => [String(v.id), v]));
+  } catch {
+    /* only shown as badges */
+  }
+}
+
 async function abEnter() {
+  await Promise.all([abLoadVisits(), loadDatasets().catch(() => {}), loadConfigs().catch(() => {})]); // unused rows per bot setup
+  if (!S.configs.some((c) => c.id === S.ab.cfg) && S.configs.length === 1) S.ab.cfg = S.configs[0].id;
   try {
     if (!S.ab.session) S.ab.session = await api('GET', '/api/airbreed/session');
   } catch (e) {
@@ -3928,6 +3970,8 @@ function abFiltered() {
     const hi = b.max_price != null && b.max_price !== '' ? Number(b.max_price) : lo;
     if (min !== null && !isNaN(min) && (hi === null || hi < min)) return false;
     if (max !== null && !isNaN(max) && (lo === null || lo > max)) return false;
+    if (f.done === 'yes' && !S.ab.visits.has(String(b.id))) return false;
+    if (f.done === 'no' && S.ab.visits.has(String(b.id))) return false;
     if (f.listings === '2' && (b.new_listings || 0) < 2) return false;
     if (f.listings === '5' && (b.new_listings || 0) < 5) return false;
     return true;
@@ -3954,11 +3998,12 @@ function abCard(b) {
   const breeds = b.breeds || [];
   const samples = b.samples || [];
   const where = [b.city, b.state_code || b.state].filter(Boolean).join(', ');
-  return `<article class="ab-card">
+  return `<article class="ab-card ${S.ab.sel.has(abKey(b)) ? 'sel' : ''}">
     <header class="ab-head">
       <div class="ab-title">
+        ${abSelBox(b)}
         ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open the breeder's profile">${esc(b.display_name || 'Unnamed breeder')}</a>` : `<b>${esc(b.display_name || 'Unnamed breeder')}</b>`}
-        <span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span>
+        <span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span>${abDoneBadge(b)}
       </div>
       <div class="ab-meta">
         ${where ? `<span>${esc(where)}</span>` : ''}
@@ -3996,9 +4041,10 @@ function abLine(b) {
   const price = b.min_price || b.max_price ? (b.min_price === b.max_price || !b.max_price ? abMoney(b.min_price) : `${abMoney(b.min_price)} – ${abMoney(b.max_price)}`) : '';
   const samples = b.samples || [];
   const breeds = b.breeds || [];
-  return `<div class="ab-line">
+  return `<div class="ab-line ${S.ab.sel.has(abKey(b)) ? 'sel' : ''}">
+    <div>${abSelBox(b)}</div>
     <div class="ab-line-main">
-      <div class="ab-title">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open the breeder's profile">${esc(b.display_name || 'Unnamed breeder')}</a>` : `<b>${esc(b.display_name || 'Unnamed breeder')}</b>`}<span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span></div>
+      <div class="ab-title">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open the breeder's profile">${esc(b.display_name || 'Unnamed breeder')}</a>` : `<b>${esc(b.display_name || 'Unnamed breeder')}</b>`}<span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span>${abDoneBadge(b)}</div>
       <div class="ab-meta">${[b.city, b.state_code].filter(Boolean).length ? `<span>${esc([b.city, b.state_code].filter(Boolean).join(', '))}</span>` : ''}${breeds.length ? `<span title="${esc(breeds.join(', '))}">${esc(breeds.slice(0, 2).join(', '))}${breeds.length > 2 ? ` +${breeds.length - 2}` : ''}</span>` : ''}</div>
     </div>
     <div>${phone ? `<button class="chip mono" data-act="tmCopy" data-text="${esc(phone)}" title="Copy phone">${icon('copy', 12)} ${esc(abPhone(phone))}</button>` : '<span class="ab-nophone">No phone</span>'}</div>
@@ -4130,6 +4176,63 @@ document.addEventListener('mouseover', (e) => {
 addEventListener('scroll', () => abTipFor && abTipHide(), true);
 addEventListener('mousedown', () => abTipFor && abTipHide(), true);
 
+/* ---- picking breeders for a run ---- */
+const abCanRun = (b) => b.id != null && /^https?:\/\//i.test(abProfile(b));
+function abSelBox(b) {
+  if (!abCanRun(b)) return `<span class="ab-cb off" title="No profile link - this breeder can't be run">${icon('x', 11)}</span>`;
+  const on = S.ab.sel.has(abKey(b));
+  return `<button class="ab-cb ${on ? 'on' : ''}" data-act="abSel" data-id="${esc(abKey(b))}" role="checkbox" aria-checked="${on}" title="${on ? 'Unselect' : 'Select for a bot run'}">${on ? icon('check', 12) : ''}</button>`;
+}
+function abSelAllBox(shown) {
+  const can = shown.filter(abCanRun);
+  const n = can.filter((b) => S.ab.sel.has(abKey(b))).length;
+  const state = !can.length || !n ? '' : n === can.length ? 'on' : 'some';
+  return `<button class="ab-cb ${state}" data-act="abSelAll" role="checkbox" aria-checked="${state === 'on' ? 'true' : state === 'some' ? 'mixed' : 'false'}" title="${state === 'on' ? 'Unselect the breeders shown' : 'Select every breeder shown'}" ${can.length ? '' : 'disabled'}>${state === 'on' ? icon('check', 12) : state === 'some' ? '<i></i>' : ''}</button>`;
+}
+function abDoneBadge(b) {
+  const v = S.ab.visits.get(String(b.id));
+  return v ? `<span class="ab-done" title="${esc(`Bot run succeeded ${fmtTime(v.at)}${v.email ? ` with ${v.email}` : ''}`)}">${icon('check', 11)}Done</span>` : '';
+}
+/** how many breeders the chosen bot setup can run: its unused test-data rows (no limit for generated data) */
+function abRowCap() {
+  const c = S.configs.find((x) => x.id === S.ab.cfg);
+  return c && c.dataSource === 'dataset' ? dsReady(c) : Infinity;
+}
+function abCapMsg() {
+  const c = S.configs.find((x) => x.id === S.ab.cfg);
+  const ds = S.datasets.find((x) => x.id === c?.datasetId);
+  const n = abRowCap();
+  return n
+    ? `"${c.name}" has ${plural(n, 'unused test-data row')}${ds ? ` in "${ds.name}"` : ''} - you can pick up to ${plural(n, 'breeder')}. Add rows on the Test data tab for more.`
+    : `"${c.name}" has no unused test-data rows${ds ? ` in "${ds.name}"` : ''} - add rows on the Test data tab first.`;
+}
+const abPick1 = (b) => ({ id: b.id, name: b.display_name || `Breeder ${b.id}`, url: abProfile(b) });
+
+function abSelBar() {
+  const n = S.ab.sel.size;
+  if (!n) return '';
+  const onDay = new Set((S.ab.data?.breeders || []).map(abKey));
+  const other = [...S.ab.sel.keys()].filter((k) => !onDay.has(k)).length;
+  const cfg = S.configs.find((c) => c.id === S.ab.cfg);
+  const cap = abRowCap();
+  const over = n > cap;
+  return `<div class="ab-selbar ${over ? 'over' : ''}">
+      <span class="ab-selbar-n">${icon('check', 14)}<b>${plural(n, 'breeder')}</b> selected${other ? ` <span class="faint">(${other} from other days)</span>` : ''}</span>
+      ${btn('abSelClear', 'Clear', { cls: 'ghost tiny' })}
+      ${over ? `<span class="ab-selbar-warn">${icon('alert', 13)} Only ${plural(cap, 'unused test-data row')} - unselect ${n - cap}</span>` : cap !== Infinity ? `<span class="faint small">${n} of ${plural(cap, 'unused row')}</span>` : ''}
+      <span class="grow"></span>
+      <span class="faint small">Bot setup</span>
+      <div class="ab-cfgpick">${pickBtn(cfg ? `${esc(cfg.name)} <span class="faint">· ${esc(flowName(cfg.flowId))}</span>` : '', 'data-act="abCfgPick"', S.configs.length ? 'Pick a bot setup' : 'No bot setups yet')}</div>
+      ${btn('abStart', `Start run (${n})`, { cls: 'primary', ic: 'play', attrs: cfg && !over ? '' : 'disabled', title: !cfg ? 'Pick a bot setup first' : over ? abCapMsg() : 'One run per selected breeder' })}
+    </div>`;
+}
+/** redraw only the results (keeps the scroll position and the search box) */
+function abRedrawResults() {
+  const r = $('#abResults');
+  if (r) r.innerHTML = abResultsHtml();
+  else render();
+}
+
 function abResultsHtml() {
   const shown = abFiltered();
   const all = S.ab.data?.breeders || [];
@@ -4141,10 +4244,11 @@ function abResultsHtml() {
     ${
       shown.length
         ? list
-          ? `<div class="ab-lines"><div class="ab-line ab-line-head"><div>Breeder</div><div>Phone</div><div>Last call</div><div>Price</div><div>Listings</div><div>Puppies</div><div></div></div>${shown.map(abLine).join('')}</div>`
+          ? `<div class="ab-lines"><div class="ab-line ab-line-head"><div>${abSelAllBox(shown)}</div><div>Breeder</div><div>Phone</div><div>Last call</div><div>Price</div><div>Listings</div><div>Puppies</div><div></div></div>${shown.map(abLine).join('')}</div>`
           : `<div class="ab-grid">${shown.map(abCard).join('')}</div>`
         : empty('search', all.length ? 'No breeder matches these filters' : 'No breeders on this day', all.length ? 'Loosen a filter, or clear them all.' : 'Pick another day above.', all.length ? btn('abClear', 'Clear filters', { cls: 'small' }) : '', true)
-    }`;
+    }
+    ${abSelBar()}`;
 }
 
 function abLoginView() {
@@ -4210,6 +4314,7 @@ function viewBreeders() {
         <div><span class="label">Breeder</span>${seg('kind', [['all', 'All'], ['new', 'New'], ['updated', 'Updated']])}</div>
         <div><span class="label">Phone</span>${seg('phone', [['any', 'Any'], ['yes', 'Has phone'], ['no', 'No phone']])}</div>
         <div><span class="label">New listings</span>${seg('listings', [['any', 'Any'], ['2', '2+'], ['5', '5+']])}</div>
+        <div><span class="label">Bot run</span>${seg('done', [['any', 'Any'], ['no', 'Not done'], ['yes', 'Done']])}</div>
       </div>
     </div>`;
   let body;
@@ -4326,6 +4431,79 @@ Object.assign(ACT, {
     S.ab.f.breed = el.dataset.v;
     localStorage.setItem(AB_FILTERS_KEY, JSON.stringify(S.ab.f));
     render();
+  },
+  abSel: (el) => {
+    const key = el.dataset.id;
+    if (S.ab.sel.has(key)) S.ab.sel.delete(key);
+    else {
+      const b = abBreeder(key);
+      if (!b || !abCanRun(b)) return;
+      if (S.ab.sel.size >= abRowCap()) return toast(abCapMsg(), true);
+      S.ab.sel.set(key, abPick1(b));
+    }
+    abRedrawResults();
+  },
+  abSelAll: () => {
+    const can = abFiltered().filter(abCanRun);
+    const all = can.every((b) => S.ab.sel.has(abKey(b)));
+    let left = 0;
+    for (const b of can) {
+      if (all) S.ab.sel.delete(abKey(b));
+      else if (!S.ab.sel.has(abKey(b))) {
+        if (S.ab.sel.size >= abRowCap()) left++;
+        else S.ab.sel.set(abKey(b), abPick1(b));
+      }
+    }
+    abRedrawResults();
+    if (left) toast(`${plural(left, 'breeder')} not selected. ${abCapMsg()}`, true);
+  },
+  abSelClear: () => {
+    S.ab.sel.clear();
+    abRedrawResults();
+  },
+  abCfgPick: (el) => {
+    if (!S.configs.length) return toast('Make a bot setup first (Bot setup tab)', true);
+    openListPicker(el, {
+      items: S.configs.map((c) => ({
+        value: c.id,
+        text: `${c.name} ${flowName(c.flowId)}`,
+        html: (q) => `${markMatch(c.name, q)} <span class="faint small">· ${esc(flowName(c.flowId))}</span>`,
+        side: `<span>${c.dataSource === 'dataset' ? plural(dsReady(c), 'unused row') : 'generated data'}</span>`,
+      })),
+      value: S.ab.cfg,
+      search: S.configs.length > 6,
+      searchLabel: 'Search bot setups…',
+      minWidth: 320,
+      onPick: (v) => {
+        S.ab.cfg = v;
+        localStorage.setItem('lancaster.abConfig', v);
+        abRedrawResults();
+        if (S.ab.sel.size > abRowCap()) toast(`${abCapMsg()} Unselect ${S.ab.sel.size - abRowCap()} to start.`, true);
+      },
+    });
+  },
+  abStart: async () => {
+    const cfg = S.configs.find((c) => c.id === S.ab.cfg);
+    const list = [...S.ab.sel.values()];
+    if (!cfg || !list.length) return;
+    await loadDatasets(); // rows may have been used since
+    if (list.length > abRowCap()) {
+      abRedrawResults();
+      return toast(abCapMsg(), true);
+    }
+    const done = list.filter((b) => S.ab.visits.has(String(b.id)));
+    const names = list.slice(0, 8).map((b) => `<div class="small">${esc(b.name)}${S.ab.visits.has(String(b.id)) ? ' <span class="faint">(already done)</span>' : ''}</div>`).join('') + (list.length > 8 ? `<div class="faint small">and ${list.length - 8} more</div>` : '');
+    const ok = await ask(
+      `Start a run for ${plural(list.length, 'breeder')}?`,
+      `<b>${esc(cfg.name)}</b> runs its flow once per selected breeder (${plural(list.length, 'run')}) - only these breeders. When the account is made (the "Welcome back" message), the run opens that breeder's profile, waits for it to load and 3 more seconds, and only then counts as a success.
+      ${done.length ? `<p class="small" style="color:var(--warn);margin:8px 0 0">${plural(done.length, 'breeder')} already had a successful run.</p>` : ''}
+      <div style="margin-top:8px">${names}</div>`,
+      { confirmText: `Start ${plural(list.length, 'run')}` },
+    );
+    if (!ok) return;
+    await startBatch({ configId: cfg.id, breeders: list });
+    S.ab.sel.clear();
+    toast(`Started ${plural(list.length, 'breeder run')}`);
   },
   abClear: () => {
     S.ab.f = { ...AB_DEFAULT_F, sort: S.ab.f.sort };

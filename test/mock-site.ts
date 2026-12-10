@@ -25,6 +25,7 @@ export function startMockSite(port = 4501) {
   let advance = true; // code boxes jump to the next box by themselves
   let wipeEmail = 0; // the email box empties itself this many times after something is typed (a page still starting up)
   let emailMissing = false; // the email box is not on the page (another kind of box is)
+  let problemEmail = ''; // this address gets the short "problem with your registration (BL)" toast and stays on the email page
   let onHold = false; // after the code: a short "account has been put on hold" toast (the sign-up otherwise goes on)
 
   const app = express();
@@ -96,6 +97,7 @@ $('f1').addEventListener('submit', async (e) => {
   e.preventDefault();
   email = ($('email') ?? $('zz')).value.trim();
   const j = await post('/api/send-code', { email });
+  if (j.problem) return void toast('Unfortunately there was a problem with your registration (BL) Error code: 915b1515d5f9f4d7809d87881fcf9495', 900);
   if (!j.ok) return void ($('e1').textContent = j.error);
   $('sentTo').textContent = email;
   setTimeout(() => { show(2); boxes[0].focus(); }, 300);
@@ -129,10 +131,17 @@ $('c4').addEventListener('click', async () => {
 
   app.get('/signup', (_req, res) => res.type('html').send(page()));
   app.get('/welcome', (_req, res) => res.type('html').send('<h1>Welcome! Your account is ready.</h1>'));
+  // a breeder's profile page (breeder runs open it after the account is made)
+  const profileHits: { slug: string; at: number }[] = [];
+  app.get('/breeder/:slug', (req, res) => {
+    profileHits.push({ slug: req.params.slug, at: Date.now() });
+    res.type('html').send(`<h1>Breeder ${req.params.slug}</h1>`);
+  });
 
   app.post('/api/send-code', (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return void res.json({ ok: false, error: 'Enter a valid email address' });
+    if (problemEmail && email === problemEmail) return void res.json({ ok: false, problem: true });
     const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     const code = Array.from({ length: 6 }, () => abc[Math.floor(Math.random() * abc.length)]).join(''); // like RWKXF6
     const send = () => codes.set(email, { code, at: Date.now() });
@@ -174,6 +183,8 @@ $('c4').addEventListener('click', async () => {
     setWipeEmail: (times: number) => void;
     setEmailMissing: (on: boolean) => void;
     setOnHold: (on: boolean) => void;
+    setProblemEmail: (email: string) => void;
+    profileHits: { slug: string; at: number }[];
     close: () => void;
   }>((resolve) => {
     const server: Server = app.listen(port, '127.0.0.1', () =>
@@ -191,6 +202,8 @@ $('c4').addEventListener('click', async () => {
         setWipeEmail: (n) => void (wipeEmail = n),
         setEmailMissing: (on) => void (emailMissing = on),
         setOnHold: (on) => void (onHold = on),
+        setProblemEmail: (e) => void (problemEmail = e.toLowerCase()),
+        profileHits,
         close: () => server.close(),
       }),
     );

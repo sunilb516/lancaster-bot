@@ -1,11 +1,15 @@
 // Verification codes ("We sent a verification code to your email address"): read from the run's Temp mail inbox.
 import { tempMails } from './store';
 import * as tm from './tempmail';
-import { codeFromHtml } from './tempmail';
+import { codeFromHtml, codeFromWords } from './tempmail';
 
-/** The code in one mail: its otp-code element (letters + digits, e.g. RWKXF6), else a number in the text. */
+/**
+ * The code in one mail: its otp-code element (letters + digits, e.g. RWKXF6); when the provider removed that class
+ * (Guerrilla Mail), the element after "Your verification code" or "Your code is …"; else a number in the text.
+ */
 export function codeInMail(m: { subject?: string; text?: string; html?: string }, digits = 6): string | null {
-  return codeFromHtml(m.html ?? '') ?? pickCode(`${m.subject ?? ''}\n${m.text || (m.html ?? '').replace(/<[^>]+>/g, ' ')}`, digits);
+  const html = m.html ?? '';
+  return codeFromHtml(html) ?? codeFromWords(m.subject ?? '', m.text ?? '', html) ?? pickCode(`${m.subject ?? ''}\n${m.text || html.replace(/<[^>]+>/g, ' ')}`, digits);
 }
 
 /**

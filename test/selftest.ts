@@ -45,7 +45,7 @@ const isInbox = (email: string) => store.tempMails.all().some((a) => a.address =
 
 // ---------- 0. edge-case rules: none built in, old defaults removed ----------
 console.log('\n0) Edge-case rules');
-check(store.rules.all().map((r) => r.id).join() === 'welcome-back,account-on-hold', 'built-in rules: "Welcome back" → success, "put on hold" → fail');
+check(store.rules.all().map((r) => r.id).join() === 'welcome-back,account-on-hold,registration-problem', 'built-in rules: "Welcome back" → success, "put on hold" → fail, "problem with your registration" → pause');
 store.rules.saveAll([
   { id: 'email-exists', name: 'old default', enabled: true, detect: { kind: 'text', value: 'x' }, checkAfter: 'submit', action: 'fail', regenerate: [], maxRetries: 0, timeoutMs: 1000 },
   { id: 'my-own', name: 'my own rule', enabled: true, detect: { kind: 'text', value: 'y' }, checkAfter: 'submit', action: 'fail', regenerate: [], maxRetries: 0, timeoutMs: 1000 },
@@ -201,6 +201,76 @@ console.log('\n4c) "Your account has been put on hold" toast');
   check(r.status === 'failed' && /put on hold/.test(r.error ?? ''), `short "put on hold" toast → run failed (${r.error})`);
   check(!mock.registered.some((g) => g.email === r.identity!.email), 'no account was created after it');
   check(!!usedAt(r.identity!.email), 'its Temp mail inbox is marked used (the only failure that does that)');
+}
+
+console.log('\n4e) "Problem with your registration" toast → pause; "Switch email" → goes on with another inbox');
+{
+  const pr = new BatchRunner({ flow, site, rules: store.rules.all(), config: baseCfg, dryRun: false }, quiet);
+  const run = pr.batch.runs[0];
+  const pDone = pr.start();
+  await until(() => !!run.identity?.email && run.status === 'running', 'run started');
+  const first = run.identity!.email;
+  mock.setProblemEmail(first);
+  await until(() => !!run.waiting || run.status !== 'running', 'paused by the toast', 90000);
+  check(run.status === 'running' && run.mode === 'manual' && /problem with your registration/i.test(run.handover ?? ''), `short "problem with your registration" toast → run paused for you (${run.handover ?? run.error})`);
+  await new Promise((r) => setTimeout(r, 2500));
+  check(run.status === 'running' && !!run.waiting, 'still waiting for you (not failed, not going on)');
+  const sw = await pr.switchEmail(0, { burnOld: true });
+  const emailStep = flow.steps.findIndex((s) => s.field === 'email' && s.action === 'fill');
+  await until(() => run.cursor === emailStep, 'cursor at the email step');
+  check(sw.email !== first && run.identity!.email === sw.email && isInbox(sw.email), `switched to another unused inbox (${first} → ${sw.email})`);
+  check(!!usedAt(first), 'the old address is marked used (burnt)');
+  check(/Email switched to/.test(run.handover ?? '') && run.cursor === emailStep, `paused at the email step (step ${emailStep + 1})`);
+  pr.control(0, { cmd: 'resume' });
+  await pDone;
+  mock.setProblemEmail('');
+  check(run.status === 'success' && mock.registered.some((g) => g.email === sw.email.toLowerCase()), `resume → the run finished with the new email: ${run.status}${run.error ? ` (${run.error})` : ''}`);
+  check(!!usedAt(sw.email), "the new inbox is marked used by the run's success");
+}
+
+console.log('\n4d) Breeder runs (Breeders tab): after "Welcome back", open the breeder profile');
+{
+  // Guerrilla Mail strips the otp-code class: the code is still found (the breeder run's inboxes were Guerrilla)
+  const gHtml = '<p style="font-size:13px">Your verification code</p>\n<p style="font-size:30px;letter-spacing:8px">MCCJUZ</p><p>Do not share this code.</p>';
+  check(otp.codeInMail({ subject: 'Your code is MCCJUZ', text: '', html: gHtml }) === 'MCCJUZ' && otp.codeInMail({ subject: 'Hi', text: '', html: gHtml }) === 'MCCJUZ' && otp.codeInMail({ subject: 'Your code is 3BXJZP', html: '<div>x</div>' }) === '3BXJZP', 'a code mail without the otp-code class (Guerrilla Mail) → code still read');
+  check(otp.codeInMail({ subject: 'Welcome', text: 'Your code is ready. Use the code below.', html: '' }) === null, 'no code read from ordinary words');
+  const origin = new URL(mock.url).origin;
+  const picked = [
+    { id: 11, name: 'Amos', url: `${origin}/breeder/amos` },
+    { id: 12, name: 'Eli', url: 'http://127.0.0.1:1/nobody-here' }, // can't be opened
+    { id: 13, name: 'Sunny', url: `${origin}/breeder/sunny` },
+  ];
+  const done: { id: number; email?: string; at: number }[] = [];
+  const t0 = Date.now();
+  const br = new BatchRunner(
+    { flow, site, rules: store.rules.all(), config: { ...baseCfg, count: 99 }, dryRun: false, breeders: picked, onBreederDone: (b, _id, email) => done.push({ id: b.id, email, at: Date.now() }) },
+    quiet,
+  );
+  check(br.batch.total === 3 && br.batch.runs.every((r, k) => r.breeder?.id === picked[k].id), 'one run per picked breeder (not the setup\'s count)');
+  await br.start();
+  const [a, e, s] = br.batch.runs;
+  for (const r of br.batch.runs) console.log(`   #${r.index + 1} ${r.breeder?.name.padEnd(6)} ${r.status}${r.error ? `  ERR: ${r.error}` : ''}`);  const hits = mock.profileHits.filter((h) => h.at >= t0).map((h) => h.slug);
+  check(a.status === 'success' && s.status === 'success' && hits.join() === 'amos,sunny', `the profiles of the picked breeders were opened, in order (${hits.join(', ')})`);
+  check(a.log.some((l) => /Welcome back.*run succeeded/.test(l.message ?? '')) && a.log.some((l) => /opened Amos's profile and stayed 3 s/.test(l.message ?? '')), 'after "Welcome back" → profile opened, stayed 3 s');
+  const hitA = mock.profileHits.find((h) => h.slug === 'amos' && h.at >= t0)!;
+  check(new Date(a.finishedAt!).getTime() - hitA.at >= 2900, 'the run ends only after the 3 s on the profile');
+  check(e.status === 'failed' && /Couldn't open Eli's profile/.test(e.error ?? '') && !e.breederVisitedAt, `a profile that doesn't load → run failed (${e.error})`);
+  check(done.map((d) => d.id).join() === '11,13' && done.every((d) => !!d.email), 'only the breeders whose profile was opened count as done');
+  check(!!usedAt(a.identity!.email) && !!usedAt(s.identity!.email), "the successful breeder runs' inboxes are used");
+  check(!!usedAt(e.identity!.email) && new Set(br.batch.runs.map((r) => r.identity!.email)).size === 3, 'account made but profile not opened → its inbox is used too (never given to another run)');
+
+  // "Take over" while on the profile: the run must wait for you, not finish and close
+  const tk = new BatchRunner({ flow, site, rules: store.rules.all(), config: baseCfg, dryRun: false, breeders: [{ id: 21, name: 'Owen', url: `${origin}/breeder/owen` }] }, quiet);
+  const tr = tk.batch.runs[0];
+  const tDone = tk.start();
+  await until(() => !!tr.breederVisitedAt, 'profile opened', 120000);
+  tk.control(0, { cmd: 'pause' });
+  await until(() => !!tr.waiting, 'waiting for you on the profile');
+  await new Promise((r) => setTimeout(r, 4500));
+  check(tr.status === 'running' && !!tr.waiting, `taken over on the profile → still open and waiting after 4.5 s (${tr.status})`);
+  tk.control(0, { cmd: 'finish', result: 'success' });
+  await tDone;
+  check(tr.status === 'success' && tr.log.some((l) => /taken over on Owen's profile/.test(l.message ?? '')), `then "Mark done" → ${tr.status}`);
 }
 
 // ---------- 5. test data: email + names → run → used ----------

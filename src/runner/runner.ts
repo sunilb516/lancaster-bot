@@ -12,7 +12,7 @@ import { acceptTerms, clickContinue, logInInstead, updateJobInfo } from './recov
 import { blockHeavyResources, hitRotateUrl, lookupExit, parseProxyList, pickProxy, recentExitIps, type PwProxy } from '../proxy';
 import { batches, newId, SHOTS_DIR, usedFingerprints } from '../store';
 import { recordToIdentity } from '../dataset';
-import type { Batch, DataSettings, ExitIp, SeenFingerprint, Flow, NetworkMode, Pacing, ProxySettings, Rule, RunCommand, RunConfig, RunResult, Site, Step, StepLog, TestRecord } from '../types';
+import type { Batch, BreederTarget, DataSettings, ExitIp, SeenFingerprint, Flow, NetworkMode, Pacing, ProxySettings, Rule, RunCommand, RunConfig, RunResult, Site, Step, StepLog, TestRecord } from '../types';
 
 export const defaultPacing = (): Pacing => ({ enabled: true, stepMinMs: 600, stepMaxMs: 1600, typeMinMs: 10, typeMaxMs: 30, afterClickMinMs: 1500, afterClickMaxMs: 3500 });
 /** setups saved with the old (slow) default typing speed get the new fast default */
@@ -73,7 +73,7 @@ import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismis
 import { nextFingerprint } from './fingerprint';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
 import { waitForOtp } from '../otp';
-import { claimInbox, holdInbox, markInboxUsed, releaseInbox } from '../tempmail';
+import { claimInbox, createOne, findInbox, holdInbox, isClaimed, markInboxUsed, releaseInbox } from '../tempmail';
 
 /** the run's email: an unused inbox from the Temp mail tab (a new one only when none is left), so its code can be read */
 async function tempInbox() {
@@ -104,6 +104,12 @@ export interface StartOptions {
   keepOpenMs?: number;
   /** self-test only: the "wait longer for the page" time (normally 45 s or more) */
   longWaitMs?: number;
+  /** breeder runs: one run per breeder; after the flow succeeds the run opens that breeder's profile */
+  breeders?: BreederTarget[];
+  /** called when a breeder run succeeded (its profile was opened) */
+  onBreederDone?: (breeder: BreederTarget, batchId: string, email: string | undefined) => void;
+  /** "Switch email" in the live panel on a run that uses a test-data row: the row gets the new address */
+  onEmailSwitched?: (recordId: string, from: string, to: string) => void;
   /** called after each real (non-dry) run that used a test-data row */
   onRecordDone?: (recordId: string, status: 'used' | 'failed', error: string | undefined, batchId: string) => void;
 }
@@ -123,7 +129,10 @@ export class BatchRunner {
   constructor(private opts: StartOptions, private emit: Emit) {
     const { flow, site, config, dryRun, records } = opts;
     if (records && !records.length) throw new Error('No test-data rows to run');
-    const total = dryRun ? 1 : records ? records.length : Math.max(1, config.count);
+    if (opts.breeders && !opts.breeders.length) throw new Error('No breeders picked');
+    if (opts.breeders && dryRun) throw new Error('Breeder runs are real runs - not dry runs');
+    if (opts.breeders && records && records.length < opts.breeders.length) throw new Error('Fewer test-data rows than breeders');
+    const total = dryRun ? 1 : opts.breeders ? opts.breeders.length : records ? records.length : Math.max(1, config.count);
     this.pacing = withPacingDefaults(config.pacing);
     this.batch = {
       id: newId(),
@@ -141,7 +150,8 @@ export class BatchRunner {
       startedAt: new Date().toISOString(),
       status: 'running',
       total,
-      runs: Array.from({ length: total }, (_, index) => ({ index, status: 'pending', log: [] })),
+      breeders: opts.breeders?.length,
+      runs: Array.from({ length: total }, (_, index) => ({ index, status: 'pending', log: [], ...(opts.breeders ? { breeder: opts.breeders[index] } : {}) })),
     };
   }
 
@@ -288,6 +298,56 @@ export class BatchRunner {
     ctl.wake?.();
     this.save();
     this.live(run);
+  }
+
+  /**
+   * "Switch email" (live panel): this run goes on with another Temp mail inbox - a chosen unused one, or a new one.
+   * The old address is marked used (burnt) or set free again. The run pauses at the email step, so "Resume auto"
+   * types the new address (and the code is read from the new inbox).
+   */
+  async switchEmail(index: number, o: { email?: string; fresh?: boolean; burnOld?: boolean }) {
+    const run = this.batch.runs[index];
+    if (!run || run.status !== 'running' || !run.identity) throw new Error('That run is not running any more');
+    const old = run.identity.email;
+    let next: string;
+    if (o.fresh) {
+      next = (await createOne({ domain: 'random' })).address;
+      holdInbox(next);
+    } else if (o.email) {
+      const a = findInbox(o.email);
+      if (!a) throw new Error(`${o.email} is not one of your Temp mail inboxes`);
+      if (a.address.toLowerCase() === old.toLowerCase()) throw new Error('This run already uses that address');
+      if (a.usedAt) throw new Error(`${a.address} was already used by a run - pick an unused inbox`);
+      if (isClaimed(a.address)) throw new Error(`${a.address} is in use by another run right now`);
+      holdInbox(a.address);
+      next = a.address;
+    } else next = (await claimInbox()).address;
+    if (run.status !== 'running') {
+      releaseInbox(next);
+      throw new Error('That run is not running any more');
+    }
+    if (o.burnOld && markInboxUsed(old, `${this.batch.configName} #${index + 1} - switched away from it`)) this.log(`Run #${index + 1}: ${old} marked used (switched away)`, index);
+    else releaseInbox(old);
+    run.identity.email = next;
+    if (run.recordId) {
+      try {
+        this.opts.onEmailSwitched?.(run.recordId, old, next);
+      } catch {
+        /* the run goes on with the new address anyway */
+      }
+    }
+    // pause at the email step: "Resume auto" types the new address from there
+    const steps = this.opts.flow.steps;
+    const emailStep = steps.findIndex((s) => s.field === 'email' && s.action === 'fill');
+    this.control(index, emailStep >= 0 ? { cmd: 'jump', to: emailStep } : { cmd: 'pause' });
+    run.handover = emailStep >= 0
+      ? `Email switched to ${next}. Press “Resume auto” to type it in from step ${emailStep + 1} - or type it in the browser yourself.`
+      : `Email switched to ${next}. Type it in the browser yourself, then press “Resume auto”.`;
+    run.log.push({ ms: 0, stepIndex: Math.max(0, emailStep), action: 'wait', field: 'email', status: 'rule', message: `email switched by you: ${old} → ${next}${o.burnOld ? ' (old one marked used)' : ''}` });
+    this.log(`Run #${index + 1}: email switched ${old} → ${next}`, index);
+    this.save(true);
+    this.live(run);
+    return { email: next };
   }
 
   /** "Pause batch": no new run starts, and every run going on its own now pauses at its current step. */
@@ -450,6 +510,50 @@ export class BatchRunner {
     return { stop: () => void (on = false) };
   }
 
+  /**
+   * "pause" rules (e.g. "Unfortunately there was a problem with your registration"): a toast that shows - even for a
+   * moment - stops the run where it is, like "Take over". After you resume it pauses again only for a new showing.
+   */
+  private watchForPauseText(run: RunResult, page: Page, rules: Rule[], fired: Set<string>, flashed: Map<string, number>) {
+    const pauseRules = rules.filter((r) => r.enabled && r.action === 'pause');
+    let on = pauseRules.length > 0;
+    let quietUntil = 0;
+    const forget = () => pauseRules.forEach((r) => flashed.delete(r.id));
+    void (async () => {
+      while (on && !this.stopped) {
+        await new Promise((r) => setTimeout(r, 300));
+        if (!on || run.status !== 'running') break;
+        if (run.mode === 'manual') {
+          quietUntil = Date.now() + 6000; // the same toast may still be up when you resume
+          forget();
+          continue;
+        }
+        if (Date.now() < quietUntil) {
+          forget();
+          continue;
+        }
+        const active = pauseRules.filter((r) => !r.onlyAfter || fired.has(r.onlyAfter));
+        const hit = active.find((r) => flashed.has(r.id)) ?? (await matchRuleNow(page, active).catch(() => null));
+        if (!hit || !on || (run.mode as RunResult['mode']) === 'manual' || run.status !== 'running') continue;
+        forget();
+        fired.add(hit.id);
+        const what = hit.name.split('→')[0].trim();
+        try {
+          this.control(run.index, { cmd: 'pause' });
+        } catch {
+          break;
+        }
+        run.handover = `"${what}" showed up on the page - sort it out in the browser (or switch the email below), then press “Resume auto”.`;
+        run.log.push({ ms: 0, stepIndex: run.cursor ?? 0, action: 'wait', field: 'none', status: 'rule', message: `"${what}" → paused for you` });
+        this.log(`Run #${run.index + 1}: "${hit.name}" seen - paused for you`, run.index);
+        this.save(true);
+        this.live(run);
+        this.emit('ui', { showLive: true, attention: true });
+      }
+    })();
+    return { stop: () => void (on = false) };
+  }
+
   /** Show which public IP the run browses from (proxy runs: through the proxy). Never blocks the run. */
   /** Read the browser details from inside the page, the way a website would (for the live panel). */
   private trackSeen(run: RunResult, page: Page) {
@@ -591,7 +695,7 @@ export class BatchRunner {
     const fp = run.fingerprint!;
     // texts of "fail" / "success" rules seen on any page of this run, even for a moment (rule id → when)
     const flashed = new Map<string, number>();
-    const flashRules = rules.filter((r) => r.enabled && (r.action === 'fail' || r.action === 'success'));
+    const flashRules = rules.filter((r) => r.enabled && (r.action === 'fail' || r.action === 'success' || r.action === 'pause'));
     let burntBy: Rule | undefined; // failed by a rule that uses up the inbox anyway ("account put on hold")
     const proxyCfg = this.opts.network === 'proxy' ? this.opts.proxy : undefined;
     let context: BrowserContext | undefined;
@@ -647,6 +751,7 @@ export class BatchRunner {
     let restartWhy = 'restarted by you';
     let failSeen: Rule | undefined; // a "fail the run" text seen by the background watcher (e.g. a short toast)
     let failWatch: { stop: () => void } | undefined;
+    let pauseWatch: { stop: () => void } | undefined;
     let stepSignal: StepSignal | undefined; // the step that is running now (the watcher can cut its wait short)
     run.mode = 'auto';
     run.cursor = 0;
@@ -730,6 +835,7 @@ export class BatchRunner {
         this.ctlFor(run.index).wake?.(); // waiting for you in manual mode → end the run
       }, flashed);
       const failNow = () => failSeen;
+      pauseWatch = this.watchForPauseText(run, page, rules, fired, flashed);
 
       for (;;) {
         if (this.stopped) throw new Error('Stopped');
@@ -1207,6 +1313,41 @@ export class BatchRunner {
         else if (kind === 'text') await page.getByText(value).first().waitFor({ state: 'visible', timeout: timeoutMs });
         else await page.locator(value).first().waitFor({ state: 'visible', timeout: timeoutMs });
       }
+      // breeder runs: the account is made - now open this run's breeder profile, let it load, stay 3 s
+      const target = run.breeder;
+      if (target && !dryRun) {
+        const last = Math.max(0, steps.length - 1);
+        run.accountMadeAt = new Date().toISOString(); // from here on the email has an account, whatever happens next
+        if (this.stopped) throw new Error('Stopped');
+        this.live(run, `Opening ${target.name}'s profile…`);
+        this.log(`Run #${run.index + 1}: opening breeder profile ${target.url}`, run.index);
+        const t0 = Date.now();
+        try {
+          await page.goto(target.url, { waitUntil: 'load', timeout: Math.max(config.stepTimeoutMs, 45_000) });
+        } catch (e) {
+          run.failedStep = last;
+          throw new Error(`Couldn't open ${target.name}'s profile (${target.url}): ${(e as Error).message.split('\n')[0]}`);
+        }
+        run.breederVisitedAt = new Date().toISOString(); // the profile loaded
+        // stay 3 s on it - but "Take over" (or Mark done / failed, Restart, Stop) wins: then the run waits for you
+        for (let stayed = 0; stayed < 3000; ) {
+          if (this.stopped) throw new Error('Stopped');
+          if (runCtl.restart) throw new RestartRun(runCtl.restart);
+          if (runCtl.finished) return finishedByYou();
+          if (isManual()) {
+            push({ stepIndex: last, action: 'goto', field: 'none', status: 'rule', message: `taken over on ${target.name}'s profile - waiting for you` });
+            this.live(run, `On ${target.name}'s profile - taken over by you`);
+            const g = await this.gate(run, steps.length, steps.length, failNow);
+            if (g.kind === 'finish') return finishedByYou();
+            if (isManual()) continue; // still yours (e.g. a step was moved) - keep waiting
+            stayed = 0; // "Resume auto": 3 s more on the profile, then done
+            continue;
+          }
+          await page.waitForTimeout(200);
+          stayed += 200;
+        }
+        push({ stepIndex: last, action: 'goto', field: 'none', status: 'rule', message: `opened ${target.name}'s profile and stayed 3 s`, ms: Date.now() - t0 });
+      }
       run.status = dryRun ? 'dry-run-ok' : 'success';
     } catch (e) {
       if ((e instanceof RestartRun || runCtl.restart) && !this.stopped) {
@@ -1241,6 +1382,7 @@ export class BatchRunner {
       this.log(`Run #${run.index + 1} FAILED: ${run.error}`, run.index);
     } finally {
       failWatch?.stop();
+      pauseWatch?.stop();
       if (restartAs) {
         // starting over: close this attempt's browser and nothing else (no screenshot, row update or IP rotation)
         this.ctl.delete(run.index);
@@ -1281,13 +1423,22 @@ export class BatchRunner {
       if (run.status !== 'failed') this.log(`Run #${run.index + 1}: ${run.status}`, run.index);
       // a successful run (dry or real) uses up its Temp mail inbox; after a failure the inbox stays free
       // (and so does a failure by a rule set to use it up, e.g. "account put on hold")
-      if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy)) {
-        const by = `${this.batch.configName} #${run.index + 1}${burntBy ? ` - ${burntBy.name}` : ''}`;
+      // (a breeder run whose account was made but whose profile didn't open used it up too: the email has an account now)
+      const accountMade = run.status === 'failed' && !!run.accountMadeAt;
+      if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy) || accountMade) {
+        const by = `${this.batch.configName} #${run.index + 1}${burntBy ? ` - ${burntBy.name}` : accountMade ? " - account made, the breeder profile didn't open" : ''}`;
         if (markInboxUsed(run.identity!.email, by)) this.log(`Run #${run.index + 1}: Temp mail inbox ${run.identity!.email} marked used${burntBy ? ` (${burntBy.name})` : ''}`, run.index);
       } else releaseInbox(run.identity!.email);
+      if (run.breeder && run.status === 'success' && run.breederVisitedAt) {
+        try {
+          this.opts.onBreederDone?.(run.breeder, this.batch.id, run.identity?.email);
+        } catch {
+          /* only a record of it */
+        }
+      }
       if (record && !dryRun && (run.status === 'success' || run.status === 'failed')) {
         try {
-          this.opts.onRecordDone?.(record.id, run.status === 'success' ? 'used' : 'failed', run.error, this.batch.id);
+          this.opts.onRecordDone?.(record.id, run.status === 'success' || run.accountMadeAt ? 'used' : 'failed', run.error, this.batch.id);
         } catch (e) {
           this.log(`Run #${run.index + 1}: could not update the test-data row: ${(e as Error).message}`, run.index);
         }

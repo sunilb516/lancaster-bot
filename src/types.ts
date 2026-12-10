@@ -95,8 +95,9 @@ export interface Rule {
    *          click "Continue", then "This information is correct", keep waiting for the result (end rules)
    * clickContinue: click the page's "Continue" button, keep waiting for the result (end rules)
    * success: the run reached its goal (end rules) - when such a rule is on, a run only passes once it shows up
+   * pause: the run stops where it is and waits for you (live panel) - e.g. "There was a problem with your registration"
    */
-  action: 'regenerate' | 'retry' | 'login' | 'fail' | 'ignore' | 'acceptTerms' | 'jobInfo' | 'clickContinue' | 'success';
+  action: 'regenerate' | 'retry' | 'login' | 'fail' | 'ignore' | 'acceptTerms' | 'jobInfo' | 'clickContinue' | 'success' | 'pause';
   regenerate: FieldType[];
   maxRetries: number;
   timeoutMs: number;
@@ -333,7 +334,27 @@ export interface PageDiag {
   truncated?: boolean;
 }
 
+/** An Airbreed breeder a run is done for: after the flow succeeds the run opens this profile. */
+export interface BreederTarget {
+  id: number;
+  name: string;
+  url: string; // the breeder's Lancaster Puppies profile link
+}
+
+/** A breeder whose run finished successfully (profile visited after the account was made). */
+export interface BreederVisit {
+  id: string; // breeder id
+  name: string;
+  url: string;
+  at: string;
+  batchId: string;
+  email?: string;
+}
+
 export interface RunResult {
+  breeder?: BreederTarget; // breeder runs: the breeder this run is for
+  breederVisitedAt?: string; // when its profile was opened (after the account was made)
+  accountMadeAt?: string; // breeder runs: the account was made (the profile visit comes after)
   diag?: PageDiag; // what the page looked like when a step failed
   note?: string; // not an error, but worth knowing (e.g. a dry run that stopped with steps left untested)
   index: number;
@@ -416,6 +437,8 @@ export interface Batch {
   /** "Pause batch" pressed: no new run starts, and the runs going now wait for you, until "Resume" */
   paused?: boolean;
   total: number;
+  /** a run over breeders picked on the Breeders tab: one run per breeder */
+  breeders?: number;
   runs: RunResult[];
 }
 

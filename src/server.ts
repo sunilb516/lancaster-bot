@@ -8,13 +8,13 @@ import { FINGERPRINT_POOL_SIZE } from './runner/fingerprint';
 import { generateIdentity, jobCombos } from './runner/identity';
 import { BatchRunner } from './runner/runner';
 import { describeProxy, hitRotateUrl, isPerRequestRotation, parseProxyList, pickProxy, testProxy, withSession } from './proxy';
-import { batches, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
+import { batches, breederVisits, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
 import * as tm from './tempmail';
 import { uniqueNames } from './names';
 import * as airbreed from './airbreed';
 import { batchCsv, batchXlsx } from './runExport';
 import { COLUMNS, datasetSummary, eligibleRecords, exportCsv, exportXlsx, importFile, normalizeRecord, suggest, validateRecord, validateRecords } from './dataset';
-import type { Dataset, Flow, NetworkMode, ProxySettings, RunCommand, RunConfig, Site, TestRecord, VariantDef } from './types';
+import type { BreederTarget, Dataset, Flow, NetworkMode, ProxySettings, RunCommand, RunConfig, Site, TestRecord, VariantDef } from './types';
 import { browserAvailability, BROWSERS, isBrowserChoice, playwrightVersion } from './browser';
 import { buildRunReport } from './report';
 import { clearAllData, exportBackup, importBackup, readBackup } from './backup';
@@ -341,6 +341,8 @@ app.post('/api/records/validate', h((req) => ({ errors: validateRecord(normalize
 app.get('/api/airbreed/session', h(() => airbreed.status()));
 app.post('/api/airbreed/login', h((req) => airbreed.login(String(req.body?.email ?? ''), String(req.body?.password ?? ''))));
 app.post('/api/airbreed/logout', h(() => airbreed.logout()));
+app.get('/api/airbreed/visits', h(() => breederVisits.all()));
+app.delete('/api/airbreed/visits/:id', h((req) => breederVisits.remove(param(req, 'id'))));
 app.get('/api/airbreed/listings', h((req) => airbreed.breederListings(Number(req.query.breeder), String(req.query.name ?? ''))));
 app.get('/api/airbreed/breeders', h((req) => airbreed.newBreeders({ date: req.query.date ? String(req.query.date) : undefined, source: String(req.query.source ?? 'lancaster') as airbreed.Source })));
 
@@ -470,15 +472,29 @@ function recordDone(datasetId: string) {
   };
 }
 
+/** "Switch email" on a run with a test-data row: the row now holds the new address */
+function rowEmailSwitched(datasetId: string) {
+  return (recordId: string, _from: string, to: string) => {
+    const d = datasets.get(datasetId);
+    const r = d?.records.find((x) => x.id === recordId);
+    if (!d || !r) return;
+    r.email = to;
+    datasets.save(d);
+    emit('dataset', { id: d.id });
+  };
+}
+
 // ---------- runs ----------
 app.get('/api/runs', h(() => batches.list().map((b) => ({ ...b, active: active.has(b.id) }))));
 app.get('/api/runs/:id', h((req) => {
   const id = param(req, 'id');
   return active.get(id)?.batch ?? batches.get(id) ?? Promise.reject(bad('Run not found'));
 }));
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 app.post('/api/runs', h((req) => {
-  const { configId, flowId, dryRun, network: netOverride, browser: browserOverride, manual } = req.body as {
+  const { configId, flowId, dryRun, network: netOverride, browser: browserOverride, manual, breeders: breederIn } = req.body as {
     configId?: string; flowId?: string; dryRun?: boolean; network?: NetworkMode; browser?: string;
+    breeders?: { id?: unknown; name?: unknown; url?: unknown }[]; // Breeders tab: one run per picked breeder
     manual?: Partial<TestRecord>; // flow test with values typed in by the user instead of generated ones
   };
   let manualRec: TestRecord | undefined;
@@ -487,6 +503,24 @@ app.post('/api/runs', h((req) => {
     const errs = validateRecord(manualRec);
     if (Object.keys(errs).length)
       throw bad(`Check the values you entered - ${Object.entries(errs).map(([k, v]) => `${COLUMNS.find((c) => c.key === k)?.label ?? k}: ${v}`).join('; ')}`);
+  }
+  // breeder runs: one real run per picked breeder, each opening its breeder's profile once the account is made
+  let breeders: BreederTarget[] | undefined;
+  if (breederIn !== undefined) {
+    if (!Array.isArray(breederIn) || !breederIn.length) throw bad('Pick at least one breeder');
+    if (!configId) throw bad('Pick a bot setup for the breeder run');
+    if (dryRun || manual) throw bad('A breeder run is a real run - not a dry run');
+    const seen = new Set<number>();
+    breeders = breederIn.map((b) => {
+      const id = Number(b?.id);
+      const url = String(b?.url ?? '').trim();
+      if (!Number.isFinite(id)) throw bad('A picked breeder has no id');
+      if (!/^https?:\/\//i.test(url)) throw bad(`${String(b?.name ?? 'A breeder')} has no profile link`);
+      if (seen.has(id)) throw bad(`${String(b?.name ?? 'A breeder')} was picked twice`);
+      seen.add(id);
+      return { id, name: String(b?.name ?? '').trim() || `Breeder ${id}`, url };
+    });
+    if (breeders.length > 500) throw bad('Pick at most 500 breeders at a time');
   }
   const browser = pickBrowser(browserOverride);
   let config: RunConfig | undefined = configId ? configs.get(configId) : undefined;
@@ -515,7 +549,8 @@ app.post('/api/runs', h((req) => {
   // a flow test without a saved setup is always a single run (dry or real)
   const testName = `Flow test (${dryRun ? 'dry run' : 'real submit'}${manual ? ', your values' : ''})`;
   const baseCfg = config ? (manual ? { ...cfg, count: 1, concurrency: 1, name: testName } : cfg) : { ...cfg, count: 1, concurrency: 1, name: testName };
-  const runCfg = browser ? { ...baseCfg, browserChannel: browser } : baseCfg;
+  const runCfg0 = browser ? { ...baseCfg, browserChannel: browser } : baseCfg;
+  const runCfg = breeders ? { ...runCfg0, count: breeders.length, name: `${config?.name ?? "Run"} · ${plural(breeders.length, 'breeder')}` } : runCfg0;
   if (!allowedBrowser(runCfg.browserChannel)) throw browserNotAllowed();
 
   // test data entered by the user: one valid, not-yet-used row per run
@@ -537,7 +572,10 @@ app.post('/api/runs', h((req) => {
       const s = datasetSummary(ds);
       throw bad(`No rows ready to run in "${ds.name}" (${s.total} rows: ${s.used} used, ${s.failed} failed, ${s.invalid} with errors). Add rows or mark rows as unused on the Test data tab.`);
     }
-    records = dryRun ? rows.slice(0, 1) : config.count > 0 ? rows.slice(0, config.count) : rows;
+    if (breeders && rows.length < breeders.length)
+      throw bad(`"${ds.name}" has ${plural(rows.length, 'row')} ready to run, but ${plural(breeders.length, 'breeder')} were picked - add rows, or pick fewer breeders`);
+    // no run count for test data: every unused row runs (a breeder run: one row per picked breeder)
+    records = dryRun ? rows.slice(0, 1) : breeders ? rows.slice(0, breeders.length) : rows;
     dataset = { id: ds.id, name: ds.name };
   }
 
@@ -545,6 +583,9 @@ app.post('/api/runs', h((req) => {
     {
       flow, site, rules: rules.all(), config: runCfg, dryRun: !!dryRun, network, proxy, records, dataset,
       onRecordDone: dataset ? recordDone(dataset.id) : undefined,
+      onEmailSwitched: dataset ? rowEmailSwitched(dataset.id) : undefined,
+      breeders,
+      onBreederDone: (b, batchId, email) => breederVisits.upsert({ id: String(b.id), name: b.name, url: b.url, at: new Date().toISOString(), batchId, email }),
       keepOpenMs: dryRun ? 10 * 60_000 : 0, // a dry run's window stays open until you close it (max 10 min)
     },
     emit,
@@ -575,6 +616,17 @@ app.post('/api/runs/:id/control', h((req) => {
     throw bad((e as Error).message);
   }
   return { ok: true };
+}));
+// live panel: go on with another Temp mail inbox (a chosen unused one, or a new one)
+app.post('/api/runs/:id/email', h(async (req) => {
+  const runner = active.get(param(req, 'id'));
+  if (!runner) throw bad('This batch is no longer running');
+  const { index, email, fresh, burnOld } = (req.body ?? {}) as { index?: number; email?: string; fresh?: boolean; burnOld?: boolean };
+  try {
+    return await runner.switchEmail(Number(index), { email: email ? String(email) : undefined, fresh: !!fresh, burnOld: !!burnOld });
+  } catch (e) {
+    throw bad((e as Error).message);
+  }
 }));
 app.post('/api/runs/:id/stop', h(async (req) => {
   const id = param(req, 'id');

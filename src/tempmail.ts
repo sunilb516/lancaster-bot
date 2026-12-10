@@ -320,7 +320,7 @@ export async function message(id: string, msgId: string) {
       text,
       html,
       attachments: [] as { filename: string; size: number; contentType: string }[],
-      codes: [...new Set([codeFromHtml(html), ...findCodes(`${g.mail_subject ?? ''}\n${text}`)].filter((c): c is string => !!c))].slice(0, 5),
+      codes: [...new Set([codeFromHtml(html), codeFromWords(g.mail_subject ?? '', text, html), ...findCodes(`${g.mail_subject ?? ''}\n${text}`)].filter((c): c is string => !!c))].slice(0, 5),
       links: findLinks(text, html),
     };
   }
@@ -337,7 +337,7 @@ export async function message(id: string, msgId: string) {
     text,
     html,
     attachments: (m.attachments ?? []).map((x: any) => ({ filename: x.filename, size: x.size, contentType: x.contentType })),
-    codes: [...new Set([codeFromHtml(html), ...findCodes(`${m.subject ?? ''}\n${text}`)].filter((c): c is string => !!c))].slice(0, 5),
+    codes: [...new Set([codeFromHtml(html), codeFromWords(m.subject ?? '', text, html), ...findCodes(`${m.subject ?? ''}\n${text}`)].filter((c): c is string => !!c))].slice(0, 5),
     links: findLinks(text, html),
   };
 }
@@ -351,6 +351,17 @@ export function codeFromHtml(html: string): string | null {
   if (!m) return null;
   const text = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, '').trim();
   return /^[A-Za-z0-9]{4,12}$/.test(text) ? text : null;
+}
+
+/**
+ * The code when the mail lost its otp-code class (Guerrilla Mail strips classes): the element right after a
+ * "Your verification code" label, else "Your code is MCCJUZ" in the subject or text. Capitals and digits only.
+ */
+export function codeFromWords(subject: string, text: string, html: string): string | null {
+  const ok = (c: string | undefined) => (c && /^[A-Z0-9]{4,12}$/.test(c) && /[A-Z]{2}|\d/.test(c) ? c : null);
+  const label = /code\s*:?\s*<\/([a-z0-9]+)>\s*(?:<br\s*\/?>\s*)*<([a-z0-9]+)\b[^>]*>\s*([A-Za-z0-9]{4,12})\s*<\/\2>/i.exec(html);
+  const said = (s: string) => /\b(?:[Cc]ode|[Pp]asscode|OTP)\s*(?:is\b|:)\s*([A-Z0-9]{4,12})\b/.exec(s)?.[1];
+  return ok(label?.[3]) ?? ok(said(subject)) ?? ok(said(text)) ?? ok(said(html.replace(/<[^>]+>/g, ' ')));
 }
 
 /** Likely verification codes: 4-8 digit numbers (not years / phone-number fragments when avoidable). */
@@ -419,6 +430,7 @@ export async function claimInbox(): Promise<TempMailAccount> {
 
 /** hold an address a run brings with it (test data / typed in), so a generated run doesn't pick it meanwhile */
 export const holdInbox = (email: string) => void (findInbox(email) && claimed.add(email.trim().toLowerCase()));
+export const isClaimed = (email: string) => claimed.has(String(email ?? '').trim().toLowerCase());
 export const releaseInbox = (email: string) => void claimed.delete(String(email ?? '').trim().toLowerCase());
 
 /** a run with this email succeeded: its inbox is used from now on. false when the email is no Temp mail inbox. */

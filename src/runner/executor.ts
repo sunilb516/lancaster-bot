@@ -954,7 +954,7 @@ export async function detectRule(
   const applies = (r: Rule) =>
     when === 'end' ? isEndRule(r) || r.action === 'fail' || r.action === 'retry' :!isEndRule(r) && (when === 'submit' || r.checkAfter === 'everyStep');
   const active = rules
-    .filter((r) => r.enabled && r.action !== 'ignore' && applies(r) && (!r.onlyAfter || fired.has(r.onlyAfter)))
+    .filter((r) => r.enabled && r.action !== 'ignore' && r.action !== 'pause' && applies(r) /* pause: the run's watcher */ && (!r.onlyAfter || fired.has(r.onlyAfter)))
     // a page that still needs something done ("Continue", Terms…) wins over a "run succeeded" text that may also be on it
     .sort((a, b) => Number(a.action === 'success') - Number(b.action === 'success'));
   if (!active.length) return stopIf?.() ?? null;
