@@ -1,0 +1,1262 @@
+import path from 'node:path';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { launchBrowser } from '../browser';
+import { CHOICE_FIELDS } from '../catalog';
+import { acceptTerms, clickContinue, logInInstead, updateJobInfo } from './recovery';
+import { blockHeavyResources, hitRotateUrl, lookupExit, parseProxyList, pickProxy, recentExitIps, type PwProxy } from '../proxy';
+import { batches, newId, SHOTS_DIR, usedFingerprints } from '../store';
+import { recordToIdentity } from '../dataset';
+import type { Batch, DataSettings, ExitIp, SeenFingerprint, Flow, NetworkMode, Pacing, ProxySettings, Rule, RunCommand, RunConfig, RunResult, Site, Step, StepLog, TestRecord } from '../types';
+
+export const defaultPacing = (): Pacing => ({ enabled: true, stepMinMs: 600, stepMaxMs: 1600, typeMinMs: 10, typeMaxMs: 30, afterClickMinMs: 1500, afterClickMaxMs: 3500 });
+/** setups saved with the old (slow) default typing speed get the new fast default */
+export function withPacingDefaults(p?: Partial<Pacing>): Pacing {
+  const out = { ...defaultPacing(), ...p };
+  if (out.typeMinMs === 60 && out.typeMaxMs === 170) Object.assign(out, { typeMinMs: defaultPacing().typeMinMs, typeMaxMs: defaultPacing().typeMaxMs });
+  return out;
+}
+
+/** Buttons that send a form page to the site ("Next", "Continue", "Create account"…): give the site time to process. */
+const PAGE_BUTTON = /^(next|continue|proceed|submit|save|confirm|verify|sign ?up|register|create|join|finish|complete|get started)\b/i;
+
+/**
+ * Flows recorded before dropdowns were recorded as one step contain the option the person clicked as
+ * a separate step, right before or after the dropdown box's own step. The dropdown step now opens,
+ * searches and picks the run's value itself, so that leftover click is skipped.
+ */
+export function isStrayOptionClick(steps: Step[], i: number) {
+  const s = steps[i];
+  if (s.action !== 'click' || s.field !== 'none' || !/^(option|menuitem|menuitemradio|treeitem)$/.test(s.selector?.role ?? '')) return false;
+  const isDropdown = (x?: Step) => !!x && (x.action === 'fill' || x.action === 'select') && (x.selector?.role === 'combobox' || CHOICE_FIELDS.includes(x.field));
+  return isDropdown(steps[i - 1]) || isDropdown(steps[i + 1]);
+}
+
+/**
+ * The step a dry run stops at: the LAST step marked as submit. Earlier "submit" clicks
+ * (e.g. a "Join now" button that only opens the sign-up form) are performed normally.
+ */
+export function finalSubmitIndex(steps: Step[]) {
+  for (let i = steps.length - 1; i >= 0; i--) if (steps[i].isSubmit) return i;
+  return -1;
+}
+
+const between = (min: number, max: number) => Math.round(min + Math.random() * Math.max(0, max - min));
+/** a "fail the run" rule fired: the run ends as failed right away (never handed over), the batch carries on */
+class RuleFailure extends Error {}
+/** "Restart run" from the live panel: ends this attempt; the run starts over in a fresh browser. */
+class RestartRun extends Error {
+  constructor(
+    public proxy: 'same' | 'next',
+    public why = 'restarted by you',
+  ) {
+    super(why);
+  }
+}
+/** "Join Now" clicked twice and the "Join" pop-up never opened: the run starts over (same proxy) up to this many times */
+const MAX_JOIN_RESTARTS = 3;
+const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`);
+import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismissConsentBanner, executeStep, handleProvinceGate, isEndRule, JOIN_BUTTON, PROVINCE_GATE_CHOICE, waitForJoinOpened, matchRuleNow, waitForPageReady, watchNetwork, type StepSignal } from './executor';
+import { nextFingerprint } from './fingerprint';
+import { conditionValue, generateIdentity, regenerateFields } from './identity';
+
+export type Emit = (type: string, data: unknown) => void;
+
+/** how long a browser may take to start before the batch gives up on it */
+const LAUNCH_TIMEOUT_MS = 120_000;
+
+export interface StartOptions {
+  flow: Flow;
+  site: Site;
+  rules: Rule[];
+  config: Omit<RunConfig, 'id' | 'name'> & { id?: string; name?: string };
+  dryRun: boolean;
+  network?: NetworkMode; // default 'direct'
+  proxy?: ProxySettings; // required when network === 'proxy'
+  /** test-data rows to use, one per run (instead of generated identities) */
+  records?: TestRecord[];
+  dataset?: { id: string; name: string };
+  /** dry runs: keep the finished run's window open up to this long (until it's closed or Stop is pressed) */
+  keepOpenMs?: number;
+  /** called after each real (non-dry) run that used a test-data row */
+  onRecordDone?: (recordId: string, status: 'used' | 'failed', error: string | undefined, batchId: string) => void;
+}
+
+export class BatchRunner {
+  batch: Batch;
+  private stopped = false;
+  private cutShort = false; // Stop ended a run that was still going
+  private browser?: Browser;
+  private contexts = new Set<BrowserContext>();
+  private lastSave = 0;
+  /** the run that ended last was ended by you (Mark done / failed, Stop) - the batch then closes everything at once */
+  private lastEndedByYou = false;
+  private saveLater?: ReturnType<typeof setTimeout>;
+  private pacing: Pacing;
+
+  constructor(private opts: StartOptions, private emit: Emit) {
+    const { flow, site, config, dryRun, records } = opts;
+    if (records && !records.length) throw new Error('No test-data rows to run');
+    const total = dryRun ? 1 : records ? records.length : Math.max(1, config.count);
+    this.pacing = withPacingDefaults(config.pacing);
+    this.batch = {
+      id: newId(),
+      configId: config.id,
+      configName: config.name ?? (dryRun ? 'Dry run' : 'Run'),
+      flowId: flow.id,
+      flowName: flow.name,
+      siteName: site.name,
+      siteUrl: site.url,
+      dryRun,
+      network: opts.network ?? 'direct',
+      browser: config.browserChannel,
+      datasetId: opts.dataset?.id,
+      datasetName: opts.dataset?.name,
+      startedAt: new Date().toISOString(),
+      status: 'running',
+      total,
+      runs: Array.from({ length: total }, (_, index) => ({ index, status: 'pending', log: [] })),
+    };
+  }
+
+  private log(msg: string, run?: number) {
+    this.emit('log', { batchId: this.batch.id, run, msg, t: new Date().toISOString() });
+  }
+
+  private save(force = false) {
+    const now = Date.now();
+    if (!force && now - this.lastSave < 700) {
+      // throttled: save once more shortly, so the last change is never left unsaved / unshown
+      this.saveLater ??= setTimeout(() => {
+        this.saveLater = undefined;
+        this.save(true);
+      }, 700 - (now - this.lastSave));
+      return;
+    }
+    if (this.saveLater) clearTimeout(this.saveLater);
+    this.saveLater = undefined;
+    this.lastSave = now;
+    batches.save(this.batch);
+    this.emit('batch', { id: this.batch.id, status: this.batch.status });
+  }
+
+  /** settles when Stop is pressed (so waits that aren't steps - the browser starting, a paused batch - end at once) */
+  private stopWake!: () => void;
+  private stopSignal = new Promise<void>((r) => (this.stopWake = r));
+  /** runs that "Pause batch" put on hold (only these go on again with "Resume batch") */
+  private pausedByBatch = new Set<number>();
+  private unpause?: () => void;
+  private pauseGate?: Promise<void>;
+
+  async stop() {
+    this.stopped = true;
+    this.stopWake();
+    this.unpause?.();
+    this.log('Stop requested - closing browsers');
+    for (const c of this.ctl.values()) {
+      c.interrupt?.();
+      c.wake?.();
+    }
+    // all at once, and never wait forever on a browser that doesn't answer
+    await Promise.all([...this.contexts].map((c) => Promise.race([c.close().catch(() => {}), new Promise((r) => setTimeout(r, 8000))])));
+  }
+
+  // ---------- live control (pause / manual / step back & forward) ----------
+
+  /**
+   * Per run: commands from the live panel, and hooks into the step that is running right now.
+   * `busyAt` = index of the step being executed (undefined between steps), so Back / Skip are taken
+   * relative to the step you saw on screen when you pressed them. `finished` = "Mark done / failed" pressed.
+   */
+  private ctl = new Map<
+    number,
+    {
+      queue: (RunCommand & { at?: number })[];
+      wake?: () => void;
+      interrupt?: () => void;
+      busyAt?: number;
+      finished?: 'success' | 'failed';
+      restart?: 'same' | 'next'; // "Restart run" pressed: start over in a fresh browser (same / next proxy)
+    }
+  >();
+  /** the proxy each run is connected through (so "Restart - same proxy" can use it again) */
+  private runProxy = new Map<number, { proxy: PwProxy; label: string }>();
+  /** how often each run was started over by the bot because the "Join" pop-up didn't open */
+  private joinRestarts = new Map<number, number>();
+  private directExit?: Promise<ExitIp | undefined>;
+
+  private ctlFor(index: number) {
+    let c = this.ctl.get(index);
+    if (!c) this.ctl.set(index, (c = { queue: [] }));
+    return c;
+  }
+
+  /** Live snapshot of one run for the app's live panel (sent on every change). */
+  private live(run: RunResult, note?: string) {
+    this.emit('live', this.snapshot(run, note));
+  }
+
+  /** Current state of every run in progress (for a live panel that opens mid-run). */
+  liveSnapshots() {
+    return this.batch.runs.filter((r) => r.status === 'running').map((r) => this.snapshot(r));
+  }
+
+  private snapshot(run: RunResult, note?: string) {
+    return {
+      batchId: this.batch.id,
+      dryRun: this.batch.dryRun,
+      headless: !this.batch.dryRun && this.opts.config.headless,
+      flowId: this.batch.flowId,
+      flowName: this.batch.flowName,
+      siteName: this.batch.siteName,
+      browser: this.batch.browser,
+      network: this.batch.network,
+      total: this.batch.total,
+      run: { ...run, log: run.log.slice(-12) },
+      note,
+    };
+  }
+
+  /** Commands from the live panel. Moving through the steps switches this run (only) to manual. */
+  control(index: number, c: RunCommand) {
+    const run = this.batch.runs[index];
+    if (!run || run.status !== 'running') throw new Error('That run is not running any more');
+    const ctl = this.ctlFor(index);
+    if (c.cmd === 'restart') {
+      if (c.proxy === 'next' && this.opts.network !== 'proxy') throw new Error('This run doesn’t use a proxy');
+      ctl.restart = c.proxy === 'next' ? 'next' : 'same';
+      this.log(`Run #${index + 1}: restart requested by you (${ctl.restart === 'next' ? 'next proxy' : 'same proxy'})`, index);
+      ctl.interrupt?.(); // whatever the run is waiting on stops now
+      ctl.wake?.(); // waiting for you in manual mode → go
+      this.live(run);
+      return;
+    }
+    if (c.cmd === 'resume') {
+      ctl.queue = [];
+      run.mode = 'auto';
+      run.handover = undefined;
+      this.log(`Run #${index + 1}: back to automatic`, index);
+      // "Resume auto" on a run that "Pause batch" held: that resumes the batch too (both screens show the same)
+      if (this.pausedByBatch.delete(index) && this.batch.paused && !this.pausedByBatch.size) {
+        this.batch.paused = false;
+        this.unpause?.();
+        this.log('Batch resumed');
+      }
+      ctl.wake?.();
+      this.save(true); // straight away (not throttled), so the Runs screen updates at once
+      this.live(run);
+      return;
+    } else {
+      if (run.mode !== 'manual') this.log(`Run #${index + 1}: switched to manual`, index);
+      run.mode = 'manual';
+      run.manual = true;
+      if (c.cmd === 'finish') {
+        ctl.finished = c.result === 'success' ? 'success' : 'failed';
+        this.log(`Run #${index + 1}: marked ${ctl.finished === 'success' ? 'done' : 'failed'} by you`, index);
+      }
+      if (c.cmd !== 'pause') ctl.queue.push({ ...c, at: ctl.busyAt });
+      // a step that is still waiting (for its element, the page…) stops now - the command takes effect straight away
+      // instead of after that step; "Run step" lets the current step finish first
+      if (c.cmd !== 'step') ctl.interrupt?.();
+    }
+    ctl.wake?.();
+    this.save();
+    this.live(run);
+  }
+
+  /** "Pause batch": no new run starts, and every run going on its own now pauses at its current step. */
+  pause() {
+    if (this.stopped || this.batch.status !== 'running') throw new Error('This batch is not running any more');
+    if (this.batch.paused) return;
+    this.batch.paused = true;
+    this.pauseGate = new Promise((r) => (this.unpause = r));
+    for (const r of this.batch.runs) {
+      if (r.status !== 'running' || r.mode === 'manual') continue; // already waiting for you: leave it as it is
+      this.pausedByBatch.add(r.index);
+      this.control(r.index, { cmd: 'pause' });
+    }
+    this.log('Batch paused - no new run starts until you resume');
+    this.save(true);
+  }
+
+  /** "Resume batch": the runs it paused go on by themselves again, and new runs start again. */
+  resume() {
+    if (!this.batch.paused) return;
+    this.batch.paused = false;
+    for (const i of [...this.pausedByBatch]) {
+      const r = this.batch.runs[i];
+      if (r?.status === 'running' && r.mode === 'manual' && !r.handover) this.control(i, { cmd: 'resume' });
+    }
+    this.pausedByBatch.clear();
+    this.unpause?.();
+    this.log('Batch resumed');
+    this.save(true);
+  }
+
+  /** Before each step: in auto mode go on; in manual mode wait for a command. */
+  private async gate(
+    run: RunResult,
+    i: number,
+    n: number,
+    failed?: () => Rule | undefined,
+  ): Promise<{ kind: 'run' } | { kind: 'move'; to: number; skipped?: boolean } | { kind: 'finish'; result: 'success' | 'failed' }> {
+    const ctl = this.ctlFor(run.index);
+    run.cursor = i;
+    for (;;) {
+      if (this.stopped) throw new Error('Stopped');
+      if (ctl.restart) throw new RestartRun(ctl.restart);
+      if (ctl.finished) return { kind: 'finish', result: ctl.finished };
+      const f = failed?.();
+      if (f) throw ruleFailure(f); // also while waiting for you in manual mode
+      const c = ctl.queue.shift();
+      if (c) {
+        // pressed while a step was running: relative to that step (it may have finished meanwhile)
+        const from = c.at ?? i;
+        if (c.cmd === 'step') return { kind: 'run' };
+        if (c.cmd === 'back') return { kind: 'move', to: Math.max(0, from - 1) };
+        if (c.cmd === 'forward') {
+          if (from + 1 <= i) return { kind: 'move', to: i }; // that step finished anyway - nothing left to skip
+          return { kind: 'move', to: Math.min(n, from + 1), skipped: true };
+        }
+        if (c.cmd === 'jump') return { kind: 'move', to: Math.max(0, Math.min(n, Math.floor(Number(c.to) || 0))) };
+        if (c.cmd === 'finish') return { kind: 'finish', result: c.result === 'success' ? 'success' : 'failed' };
+        continue;
+      }
+      if (run.mode !== 'manual') return { kind: 'run' };
+      run.waiting = true;
+      this.live(run);
+      await new Promise<void>((r) => (ctl.wake = r));
+      ctl.wake = undefined;
+      run.waiting = false;
+    }
+  }
+
+  /**
+   * If a human check (Press & Hold, CAPTCHA) is on screen, switch this run to manual and bring the
+   * live panel up so you can deal with it in the browser. Background (headless) runs have no window
+   * to do that in, so they fail with a clear message instead.
+   */
+  private async handOverIfHumanCheck(run: RunResult, page: Page, i: number, seen?: string) {
+    const kind = (await detectHumanCheck(page)) ?? seen;
+    if (!kind) return false;
+    if (this.isHeadless()) {
+      run.failedStep = i;
+      throw new Error(`${kind} appeared - it needs a person, and this run's browser is hidden. Turn off "Run in the background" to handle it yourself.`);
+    }
+    this.handOver(run, i, `${kind} on screen - complete it in the browser, then press “Resume auto”.`, `${kind} on screen - handed over to you`);
+    return true;
+  }
+
+  private isHeadless() {
+    return !this.batch.dryRun && this.opts.config.headless;
+  }
+
+  /** Pause this run at step i (manual mode) and bring the live panel up. */
+  private handOver(run: RunResult, i: number, banner: string, logMsg: string) {
+    run.mode = 'manual';
+    run.manual = true;
+    run.cursor = i;
+    run.handover = banner;
+    run.log.push({ ms: 0, stepIndex: i, action: 'wait', field: 'none', status: 'rule', message: logMsg });
+    this.log(`Run #${run.index + 1}: step ${i + 1} - ${logMsg}. ${banner}`, run.index);
+    this.save(true);
+    this.live(run);
+    this.emit('ui', { showLive: true, attention: true });
+  }
+
+  /**
+   * While a step waits for its element: a "Select a province" pop-up that some sites show (only sometimes) after
+   * "Join Now" is answered with Ontario, so the step's element (the email box…) can show up.
+   */
+  private watchForProvinceGate(run: RunResult, page: Page, i: number, step: Step) {
+    let on = true;
+    void (async () => {
+      while (on && !this.stopped) {
+        await new Promise((r) => setTimeout(r, 800));
+        if (!on || run.mode === 'manual') break;
+        const picked = await handleProvinceGate(page).catch(() => null);
+        // (logged even when the step already went on meanwhile - the pick is what let it go on)
+        if (picked) {
+          run.log.push({ ms: 0, stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"Select a province" pop-up → picked ${picked}` });
+          this.log(`Run #${run.index + 1}: step ${i + 1} - "Select a province" pop-up, picked ${picked}`, run.index);
+          this.live(run);
+        }
+      }
+    })();
+    return { stop: () => void (on = false) };
+  }
+
+  /** Poll for a human check about once a second; when one shows up, abort the waiting step. */
+  private watchForHumanCheck(page: Page, signal: StepSignal) {
+    let on = true;
+    void (async () => {
+      while (on && !signal.aborted && !this.stopped) {
+        await new Promise((r) => setTimeout(r, 900));
+        if (!on) break;
+        const kind = await detectHumanCheck(page);
+        if (kind && on) Object.assign(signal, { aborted: true, reason: `${kind} appeared`, kind });
+      }
+    })();
+    return { stop: () => void (on = false) };
+  }
+
+  /**
+   * Some failures only flash by - e.g. a "We found an account with that email." toast that shows for a
+   * second before the site jumps to its log-in page. Look for every "fail the run" rule a few times a
+   * second for the whole run, so the step checks don't have to be looking at that exact moment.
+   */
+  private watchForFailText(page: Page, rules: Rule[], fired: Set<string>, onHit: (r: Rule) => void) {
+    let on = true;
+    void (async () => {
+      while (on && !this.stopped) {
+        await new Promise((r) => setTimeout(r, 300));
+        if (!on) break;
+        const active = rules.filter((r) => r.enabled && r.action === 'fail' && (!r.onlyAfter || fired.has(r.onlyAfter)));
+        if (!active.length) continue;
+        const hit = await matchRuleNow(page, active).catch(() => null);
+        if (hit && on) {
+          onHit(hit);
+          break;
+        }
+      }
+    })();
+    return { stop: () => void (on = false) };
+  }
+
+  /** Show which public IP the run browses from (proxy runs: through the proxy). Never blocks the run. */
+  /** Read the browser details from inside the page, the way a website would (for the live panel). */
+  private trackSeen(run: RunResult, page: Page) {
+    // plain-text script: build tools can't rewrite it (see collectPageDiag)
+    const js = `(() => ({
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      language: navigator.language,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      screen: screen.width + 'x' + screen.height,
+      viewport: innerWidth + 'x' + innerHeight,
+      dpr: Math.round(devicePixelRatio * 100) / 100,
+      cores: navigator.hardwareConcurrency,
+      colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    }))()`;
+    void Promise.race([page.evaluate<SeenFingerprint>(js), new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))])
+      .then((seen) => {
+        if (!seen) return;
+        run.seen = seen;
+        this.live(run);
+      })
+      .catch(() => {});
+  }
+
+  private trackExitIp(run: RunResult, page: Page) {
+    if (run.proxy?.ip) {
+      run.exit = { ip: run.proxy.ip, country: run.proxy.country, city: run.proxy.city };
+      return this.live(run);
+    }
+    const get = this.opts.network === 'proxy'
+      ? lookupExit(async (u) => (await page.context().request.get(u, { timeout: 10000 })).json())
+      : (this.directExit ??= lookupExit(async (u) => (await fetch(u, { signal: AbortSignal.timeout(8000) })).json()).catch(() => undefined));
+    void Promise.resolve(get)
+      .then((x) => {
+        if (!x || run.status !== 'running') return;
+        run.exit = { ip: x.ip, country: x.country, city: x.city, region: x.region };
+        this.live(run);
+      })
+      .catch(() => {});
+  }
+
+  async start() {
+    const { config, dryRun } = this.opts;
+    this.save(true);
+    try {
+      // No Playwright "slowMo": with it, pressing Stop while a page loads makes Playwright throw
+      // "Object with guid response@… was not bound in the connection" and every later run hangs.
+      // The slow-motion setting is applied by us instead, as a pause between steps (see the step loop).
+      // A browser that never finishes starting (e.g. Camoufox opening and closing again) must not keep the
+      // batch "Running" forever: give up after a while, and Stop ends the wait at once.
+      const launching = launchBrowser(config.browserChannel, { headless: dryRun ? false : config.headless });
+      const got = await Promise.race([
+        launching,
+        this.stopSignal.then(() => 'stopped' as const),
+        new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), LAUNCH_TIMEOUT_MS)),
+      ]);
+      if (got === 'stopped' || got === 'timeout') {
+        void launching.then((b) => b.close()).catch(() => {}); // if it does start after all, close it
+        if (got === 'stopped') {
+          for (const r of this.batch.runs) Object.assign(r, { status: 'stopped', error: 'Stopped before the browser had started' });
+          this.batch.status = 'stopped';
+          this.batch.finishedAt = new Date().toISOString();
+          this.save(true);
+          this.log('Stopped while the browser was starting');
+          return;
+        }
+        throw new Error(`the browser didn't start within ${LAUNCH_TIMEOUT_MS / 1000} s`);
+      }
+      this.browser = got;
+    } catch (e) {
+      this.batch.status = 'done';
+      this.batch.finishedAt = new Date().toISOString();
+      for (const r of this.batch.runs) Object.assign(r, { status: 'failed', error: `Browser launch failed: ${(e as Error).message}` });
+      this.save(true);
+      this.log(`Browser launch failed: ${(e as Error).message}`);
+      return;
+    }
+
+    const used = usedFingerprints.load();
+    let next = 0;
+    const worker = async () => {
+      while (!this.stopped && next < this.batch.total) {
+        // paused batch: no new run starts until "Resume" (or Stop)
+        while (this.batch.paused && !this.stopped) await Promise.race([this.pauseGate, this.stopSignal]);
+        if (this.stopped) break;
+        const i = next++;
+        await this.runOne(this.batch.runs[i], used);
+        if (!dryRun) usedFingerprints.save(used);
+      }
+    };
+    const n = dryRun ? 1 : Math.max(1, Math.min(config.concurrency, this.batch.total));
+    this.log(`Starting ${this.batch.total} run(s), ${n} at a time${dryRun ? ' - DRY RUN (submit steps are skipped)' : ''} - ${this.opts.network === 'proxy' ? 'via PROXY (new proxy every run)' : 'direct connection'} - browser: ${config.browserChannel}`);
+    if (this.opts.network === 'proxy' && n > 1 && this.opts.proxy?.rotateUrl.trim())
+      this.log('Warning: a "change IP" link is set and several runs go at the same time - rotating mid-run can break the other runs. Use 1 run at a time with a rotate link.');
+    await Promise.all(Array.from({ length: n }, worker));
+
+    for (const r of this.batch.runs) if (r.status === 'pending') r.status = 'stopped';
+    this.batch.paused = false;
+    // "stopped" only if Stop actually cut a run short (not when it just closed a finished dry run's window)
+    this.batch.status = this.cutShort || this.batch.runs.some((r) => r.status === 'stopped') ? 'stopped' : 'done';
+    this.batch.finishedAt = new Date().toISOString();
+    // close the browser (Camoufox…) - but never let a browser that doesn't answer keep the batch "Running"
+    await Promise.race([this.browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
+    this.save(true);
+    this.log(`Finished: ${JSON.stringify(this.counts())}`);
+    // the batch ended because of you (last run marked done / failed, or Stop): the live window closes now,
+    // instead of staying up a few seconds to show the result
+    if (this.stopped || this.lastEndedByYou) this.emit('ui', { hideLive: true, batchId: this.batch.id });
+  }
+
+  private counts() {
+    const c: Record<string, number> = {};
+    for (const r of this.batch.runs) c[r.status] = (c[r.status] ?? 0) + 1;
+    return c;
+  }
+
+  /** `again`: "Restart run" from the live panel - same person (row / identity), fresh browser, same or next proxy. */
+  private async runOne(run: RunResult, used: Set<string>, again?: 'same' | 'next', why = 'restarted by you'): Promise<void> {
+    const { flow, site, config, rules, dryRun } = this.opts;
+    const data: DataSettings = config.data;
+    run.status = 'running';
+    run.startedAt = new Date().toISOString();
+    const record = this.opts.records?.[run.index];
+    if (!again || !run.identity) {
+      run.identity = record ? recordToIdentity(record, data, run.index) : generateIdentity(data, run.index);
+      run.recordId = record?.id;
+      run.fingerprint = nextFingerprint(used, { headed: dryRun || !config.headless });
+    } else {
+      // start over: nothing of the attempt before counts against this one
+      Object.assign(run, { error: undefined, failedStep: undefined, handover: undefined, waiting: false, diag: undefined, note: undefined, exit: undefined, seen: undefined });
+      run.log.push({ ms: 0, stepIndex: 0, action: 'goto', field: 'none', status: 'rule', message: `${why} - fresh browser, ${again === 'next' ? 'next proxy' : 'same proxy'}` });
+    }
+    this.save();
+    this.log(`Run #${run.index + 1}: ${again ? 'restarting - ' : ''}${run.identity.email} | ${run.identity.jobStatus}${run.identity.jobTitle ? ` / ${run.identity.jobIndustry} / ${run.identity.jobTitle}` : ''} | ${run.fingerprint!.key}`, run.index);
+
+    const fp = run.fingerprint!;
+    const proxyCfg = this.opts.network === 'proxy' ? this.opts.proxy : undefined;
+    let context: BrowserContext | undefined;
+    let openedPage: Page | undefined;
+    let blocked = 0;
+    const openContext = async (proxy?: PwProxy): Promise<Page> => {
+      if (context) {
+        await context.close().catch(() => {});
+        this.contexts.delete(context);
+      }
+      const creating = this.browser!.newContext({
+        viewport: fp.viewport,
+        deviceScaleFactor: fp.deviceScaleFactor,
+        locale: fp.locale,
+        timezoneId: fp.timezoneId,
+        colorScheme: fp.colorScheme,
+        proxy,
+      });
+      // a browser that died can leave this waiting for ever - Stop must still end the run
+      const c = await Promise.race([creating, this.stopSignal.then((): never => { throw new Error('Stopped'); })]);
+      this.contexts.add(c);
+      context = c;
+      if (this.stopped) throw new Error('Stopped'); // Stop came in while the context was being created
+      if (proxy && proxyCfg?.saveData) await blockHeavyResources(c, () => blocked++);
+      // Playwright quirk: if the context is closed (Stop) while newPage() is opening the tab,
+      // newPage() never settles - the run would hang forever. Treat the close as "stopped".
+      const closed = new Promise<never>((_, reject) => c.once('close', () => reject(new Error('Stopped'))));
+      closed.catch(() => {});
+      const p = await Promise.race([c.newPage(), closed]);
+      p.setDefaultTimeout(config.stepTimeoutMs);
+      openedPage = p;
+      return p;
+    };
+
+    const retries = new Map<string, number>();
+    const fired = new Set<string>(); // rules that fired this run
+    // steps after a click whose element didn't show up in time: 1 = waited longer, 2 = also clicked the button again
+    const patience = new Map<number, number>();
+    const longWait = Math.max(config.stepTimeoutMs * 2, 45000);
+    // after a "Service unavailable" / log-in recovery the run pauses for you when stuck instead of failing
+    const recovering = () => rules.some((r) => fired.has(r.id) && (r.action === 'retry' || r.action === 'login'));
+    const steps = flow.steps;
+    let i = 0;
+    let reachedEnd = true;
+    let manualResult: 'success' | 'failed' | undefined;
+    let restartAs: 'same' | 'next' | undefined; // "Restart run" pressed: start over after this attempt is closed
+    let restartWhy = 'restarted by you';
+    let failSeen: Rule | undefined; // a "fail the run" text seen by the background watcher (e.g. a short toast)
+    let failWatch: { stop: () => void } | undefined;
+    let stepSignal: StepSignal | undefined; // the step that is running now (the watcher can cut its wait short)
+    run.mode = 'auto';
+    run.cursor = 0;
+    const isManual = () => run.mode === 'manual'; // (changed from the live panel at any time)
+    // a command from the live panel (Take over, Back, Skip, Mark failed, Stop) cuts whatever the run is waiting on
+    // short - the step's element, a slow page, a pause - so it takes effect at once instead of after that wait
+    const runCtl = this.ctlFor(run.index);
+    let cutNow = () => {};
+    let cutP = new Promise<void>((r) => (cutNow = r));
+    let cutSeen = false; // set when a cut ended the current step
+    runCtl.interrupt = () => {
+      if (stepSignal) Object.assign(stepSignal, { aborted: true, reason: 'Interrupted by you', kind: 'user' });
+      cutSeen = true;
+      cutNow();
+      cutP = new Promise<void>((r) => (cutNow = r)); // later waits aren't cut by this one
+    };
+    /** `p`, or nothing as soon as you press a button in the live panel */
+    const orCut = <T>(p: Promise<T>): Promise<T | void> => {
+      p.catch(() => {}); // when cut, a later failure of the abandoned wait is nobody's business
+      return Promise.race([p, cutP]);
+    };
+    let byYou = false; // ended with "Mark done / failed"
+    const finishedByYou = () => {
+      byYou = true;
+      const result = runCtl.finished ?? manualResult!;
+      run.status = dryRun ? (result === 'success' ? 'dry-run-ok' : 'failed') : result;
+      if (result === 'failed') run.error = 'Marked as failed by you';
+      this.log(`Run #${run.index + 1}: finished by you - ${result}`, run.index);
+    };
+
+    const push = (l: Omit<StepLog, 'ms'> & { ms?: number }) => {
+      run.log.push({ ms: 0, ...l });
+      this.save();
+      this.live(run);
+    };
+
+    try {
+      const sameProxy = again === 'same' ? this.runProxy.get(run.index) : undefined;
+      let page: Page;
+      if (proxyCfg && sameProxy) {
+        run.proxy = { ...run.proxy, label: sameProxy.label };
+        page = await openContext(sameProxy.proxy);
+        this.log(`Run #${run.index + 1}: same proxy again - ${sameProxy.label}`, run.index);
+      } else page = proxyCfg ? await this.connectViaProxy(run, proxyCfg, openContext) : await openContext();
+      this.trackExitIp(run, page);
+      this.trackSeen(run, page);
+      const pace = this.pacing;
+      const ctx = {
+        page,
+        identity: run.identity,
+        siteUrl: site.url,
+        timeoutMs: config.stepTimeoutMs,
+        dryRun,
+        typing: pace.enabled ? { min: pace.typeMinMs, max: pace.typeMaxMs } : undefined,
+      };
+      const stopAt = dryRun ? finalSubmitIndex(steps) : -1;
+      let acted = false;
+      let readyUrl = '';
+      failWatch = this.watchForFailText(page, rules, fired, (r) => {
+        failSeen = r;
+        fired.add(r.id);
+        this.log(`Run #${run.index + 1}: "${r.name}" seen on the page`, run.index);
+        if (stepSignal) Object.assign(stepSignal, { aborted: true, reason: `Rule "${r.name}" triggered` });
+        this.ctlFor(run.index).wake?.(); // waiting for you in manual mode → end the run
+      });
+      const failNow = () => failSeen;
+
+      for (;;) {
+        if (this.stopped) throw new Error('Stopped');
+        if (failSeen) {
+          run.failedStep = Math.min(i, steps.length - 1);
+          throw ruleFailure(failSeen);
+        }
+        // manual: the end of the flow waits for you to finish (or resume) instead of closing the run
+        if (i >= steps.length && !isManual() && !runCtl.finished) break;
+        cutSeen = false; // whatever was pressed is handled by the gate now
+        const g = await this.gate(run, i, steps.length, failNow);
+        if (g.kind === 'move') {
+          if (g.skipped && i < steps.length)
+            push({ stepIndex: i, action: steps[i].action, field: steps[i].field, status: 'skipped', message: 'skipped by you (manual)' });
+          i = g.to;
+          continue;
+        }
+        if (g.kind === 'finish') {
+          manualResult = g.result;
+          break;
+        }
+        if (i >= steps.length) break;
+        const step = steps[i];
+        const manualStep = isManual();
+
+        if (step.when && conditionValue(step.when.field, run.identity) !== step.when.equals) {
+          push({ stepIndex: i, action: step.action, field: step.field, status: 'skipped', message: `condition ${step.when.field} = ${step.when.equals} not met` });
+          i++;
+          continue;
+        }
+        if (!manualStep && isStrayOptionClick(steps, i)) {
+          push({ stepIndex: i, action: step.action, field: step.field, status: 'skipped', message: `recorded click on the option "${step.selector?.text ?? ''}" - the dropdown step next to it searches and picks this run's value` });
+          i++;
+          continue;
+        }
+        if ((step.field === 'middleName' || step.field === 'address2') && step.optional && !valueBlankSafe(step.field, run)) {
+          push({ stepIndex: i, action: step.action, field: step.field, status: 'skipped', message: 'optional field left blank' });
+          i++;
+          continue;
+        }
+
+        // never act on a half-loaded page: after any navigation wait for the full load first
+        if (step.action !== 'goto' && page.url() !== readyUrl) {
+          this.live(run, 'Waiting for the page to finish loading…');
+          await orCut(waitForPageReady(page, config.stepTimeoutMs));
+        }
+        // a "prove you're human" check → hand this run to you (the bot never touches it)
+        if (!manualStep && (await this.handOverIfHumanCheck(run, page, i))) continue;
+        // a person reads the page / moves to the next field before acting (not when you press "Run step")
+        if (pace.enabled && acted && !manualStep) await orCut(page.waitForTimeout(between(pace.stepMinMs, pace.stepMaxMs)));
+        // "slow motion" setting: an extra fixed pause between steps (dry runs without pacing: at least 150 ms)
+        const slow = dryRun && !pace.enabled ? Math.max(config.slowMoMs || 0, 150) : config.slowMoMs || 0;
+        if (slow > 0 && acted && !manualStep) await orCut(page.waitForTimeout(slow));
+        if (cutSeen) continue; // Take over / Back / Skip… pressed before this step started → it doesn't run
+        acted = true;
+        run.stepStartedAt = new Date().toISOString();
+        this.live(run);
+
+        if (dryRun && i === stopAt) {
+          push({ stepIndex: i, action: step.action, field: step.field, status: 'would-submit', message: `would click "${describeSelector(step.selector)}"` });
+          for (let j = i + 1; j < steps.length; j++) push({ stepIndex: j, action: steps[j].action, field: steps[j].field, status: 'not-reached' });
+          const left = steps.length - 1 - i;
+          if (left > 0) {
+            run.note = `Dry run stopped before step ${i + 1} (the Submit step) - ${left} step${left > 1 ? 's' : ''} after it (${i + 2}–${steps.length}) were not tested. Use Real submit, or move the Submit flag to a later step, to test them.`;
+            this.log(`Run #${run.index + 1}: ${run.note}`, run.index);
+          }
+          reachedEnd = false;
+          break;
+        }
+
+        const ruleStep = step.isSubmit || step.checkRules;
+        let interrupted: string | undefined; // a human check stopped this step while it was waiting
+        try {
+        const net = ruleStep ? watchNetwork(page) : null;
+        const t0 = Date.now();
+        // while the step waits for its element, keep an eye out for a human check popping up;
+        // if one does, the step stops waiting (it never clicks into the check) and the run is handed over
+        const signal: StepSignal = { aborted: false };
+        const watch = manualStep ? null : this.watchForHumanCheck(page, signal);
+        // the province pop-up only matters for steps that look for something on the page (not on a "click Ontario" step)
+        const gateWatch = manualStep || step.action === 'goto' || PROVINCE_GATE_CHOICE.test(step.selector?.text?.trim() ?? '') ? null : this.watchForProvinceGate(run, page, i, step);
+        stepSignal = signal;
+        runCtl.busyAt = i;
+        try {
+          // a step that's already waited once for a slow page gets the longer wait
+          const exec = executeStep({ ...ctx, signal, timeoutMs: patience.has(i) ? longWait : ctx.timeoutMs }, step);
+          exec.catch(() => {});
+          const cut = cutP.then(() => {
+            throw new Error('Interrupted by you');
+          });
+          cut.catch(() => {});
+          const value = await Promise.race([exec, cut]);
+          push({ stepIndex: i, action: step.action, field: step.field, status: 'ok', value, ms: Date.now() - t0 });
+        } catch (e) {
+          await net?.settle(0);
+          if (failSeen) {
+            run.failedStep = i;
+            throw ruleFailure(failSeen);
+          }
+          // a button in the live panel stopped this step: back to the gate, which carries out the command
+          if (cutSeen) {
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'skipped', message: this.stopped ? 'stopped by you' : 'interrupted by you (live panel)', ms: Date.now() - t0 });
+            continue;
+          }
+          if (signal.aborted) {
+            interrupted = (signal as StepSignal & { kind?: string }).kind ?? 'Human check';
+            throw e; // → hand over below, even for optional steps
+          }
+          // the step right after a click can't find its element (e.g. the email box after "Join Now"):
+          //   1st time: the page is probably still loading - wait longer for it (no new click, that could close it again)
+          //   2nd time: the click may not have registered - click that button again (by its text), wait once more
+          //   only then the step fails
+          const prev = steps[i - 1];
+          const stage = patience.get(i) ?? 0;
+          if (!manualStep && stage < 2 && /^Element not found/.test((e as Error).message) && prev?.action === 'click' && !CHOICE_FIELDS.includes(prev.field)) {
+            patience.set(i, stage + 1);
+            const label = prev.selector?.text?.trim() || 'the button';
+            const secs = Math.round(longWait / 1000);
+            if (stage === 0) {
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `not there yet after "${label}" - waiting up to ${secs}s more for the page to load` });
+              this.log(`Run #${run.index + 1}: step ${i + 1} - element not there yet, waiting longer for the page`, run.index);
+              this.live(run, `Waiting for the page to load after "${label}"…`);
+              await orCut(waitForPageReady(page, longWait, 3000));
+              const banner = await dismissConsentBanner(page);
+              if (banner) push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `a cookie / consent banner was in the way - ${banner} it` });
+              continue; // same i → try this step again, with the longer wait
+            }
+            // a Submit button is never clicked twice (it could send the form twice) - just wait once more
+            let clicked = false;
+            if (!prev.isSubmit && prev.selector?.text?.trim()) {
+              clicked = await executeStep({ ...ctx, timeoutMs: 5000 }, prev).then(
+                () => true,
+                () => false,
+              );
+            }
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: clicked ? `still not there - "${label}" didn't seem to work, clicked it again` : `still not there - waiting up to ${secs}s once more` });
+            this.log(`Run #${run.index + 1}: step ${i + 1} - still not there${clicked ? `, clicked "${label}" again` : ', waiting once more'}`, run.index);
+            await orCut(waitForPageReady(page, longWait, 3000));
+            if (clicked) await orCut(page.waitForTimeout(between(1000, 2000)));
+            readyUrl = page.url();
+            continue; // same i → try this step again
+          }
+          // a button that isn't there (e.g. "Join Now" on a page that's still loading): look once more with the
+          // longer wait; if it still isn't there the run stops here - the steps after it (email…) can't work without it
+          const btnText = step.selector?.text?.trim();
+          const btnMissing = !manualStep && step.action === 'click' && !!btnText && /^Element not found/.test((e as Error).message);
+          if (btnMissing && patience.has(i) && !this.isHeadless()) {
+            // still not there after the longer wait: pause for you (the run doesn't go on to the email step,
+            // and doesn't fail either) - click it yourself, then "Resume auto", or run / skip steps
+            const msg = `"${btnText}" not found on the page`;
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: msg });
+            this.handOver(run, i, `${msg}. Click it in the browser yourself and press “Skip” then “Resume auto” - or fix the page and press “Resume auto” to look for it again.`, `${msg} - paused for you`);
+            patience.delete(i); // after "Resume auto" it gets the same two tries again
+            continue;
+          }
+          if (btnMissing && !patience.has(i)) {
+            patience.set(i, 1);
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${btnText}" not found yet - waiting up to ${Math.round(longWait / 1000)}s more for the page` });
+            this.live(run, `Looking for "${btnText}"…`);
+            await orCut(waitForPageReady(page, longWait, 3000));
+            const banner = await dismissConsentBanner(page);
+            if (banner) push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `a cookie / consent banner was in the way - ${banner} it` });
+            continue; // same i → try once more, with the longer wait
+          }
+          if (step.optional) {
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'skipped', message: `optional: ${(e as Error).message}`, ms: Date.now() - t0 });
+            i++;
+            continue;
+          }
+          run.failedStep = i;
+          throw e;
+        } finally {
+          watch?.stop();
+          gateWatch?.stop();
+          stepSignal = undefined;
+          runCtl.busyAt = undefined;
+        }
+        // "Join Now" clicked: the "Join" pop-up (or its "Select a province" question) must open before the run
+        // goes on to the email step. Not within ~4s → click it again; still nothing → start over, same proxy.
+        const joinText = step.selector?.text?.trim() ?? '';
+        if (!manualStep && !cutSeen && step.action === 'click' && !step.isSubmit && JOIN_BUTTON.test(joinText)) {
+          this.live(run, `Waiting for the "Join" pop-up…`);
+          let opened = await orCut(waitForJoinOpened(page, between(3000, 4000)));
+          if (!opened && !cutSeen) {
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `the "Join" pop-up didn't open - clicking "${joinText}" again` });
+            this.log(`Run #${run.index + 1}: step ${i + 1} - "Join" pop-up didn't open, clicking "${joinText}" again`, run.index);
+            await orCut(executeStep({ ...ctx, timeoutMs: 5000 }, step).catch(() => undefined));
+            if (!cutSeen) opened = await orCut(waitForJoinOpened(page, between(3000, 4000)));
+          }
+          if (!opened && !cutSeen) {
+            const n = (this.joinRestarts.get(run.index) ?? 0) + 1;
+            if (n <= MAX_JOIN_RESTARTS) {
+              this.joinRestarts.set(run.index, n);
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `still no "Join" pop-up after a second click - starting the run over, same proxy (${n}/${MAX_JOIN_RESTARTS})` });
+              this.log(`Run #${run.index + 1}: no "Join" pop-up after 2 clicks - restarting, same proxy (${n}/${MAX_JOIN_RESTARTS})`, run.index);
+              throw new RestartRun('same', `no "Join" pop-up after clicking "${joinText}" twice - started over (${n}/${MAX_JOIN_RESTARTS})`);
+            }
+            // started over enough times: never go on to the email step without the pop-up - pause for you
+            if (!this.isHeadless()) {
+              const msg = `the "Join" pop-up didn't open (clicked "${joinText}" twice, started over ${MAX_JOIN_RESTARTS} times)`;
+              this.handOver(run, i, `${msg[0].toUpperCase()}${msg.slice(1)}. Open it in the browser yourself, then press “Skip” and “Resume auto” - or use “Restart”.`, `${msg} - paused for you`);
+              continue; // same i (the "Join Now" step)
+            }
+            run.failedStep = i;
+            throw new Error(`The "Join" pop-up didn't open after clicking "${joinText}" (tried ${MAX_JOIN_RESTARTS + 1} times)`);
+          }
+          if (opened) this.joinRestarts.delete(run.index);
+        }
+        // let the site answer the submit before judging the page (an old error message may still be on screen)
+        if (net) await net.settle();
+        // a click that moves the form on: let the site finish processing that page before the next step
+        if (pace.enabled && !manualStep && step.action === 'click' && (ruleStep || PAGE_BUTTON.test((step.selector?.text ?? '').trim()))) {
+          await orCut(waitForPageReady(page, config.stepTimeoutMs, 3000));
+          if (!cutSeen) await orCut(page.waitForTimeout(between(pace.afterClickMinMs ?? 1500, pace.afterClickMaxMs ?? 3500)));
+        }
+        if (step.waitAfterMs && !cutSeen) await orCut(page.waitForTimeout(step.waitAfterMs));
+        if (cutSeen) {
+          // the step itself is done - go on to the panel's command from the next step
+          i++;
+          continue;
+        }
+        if (step.action === 'goto') readyUrl = page.url();
+        else if (page.url() !== readyUrl) {
+          await waitForPageReady(page, config.stepTimeoutMs);
+          readyUrl = page.url();
+        }
+
+        // edge-case rules
+        if (failSeen) {
+          run.failedStep = i;
+          throw ruleFailure(failSeen);
+        }
+        if (ruleStep || rules.some((r) => r.enabled && r.checkAfter === 'everyStep')) {
+          const hit = await detectRule(page, rules, ruleStep ? 'submit' : 'everyStep', fired, failNow);
+          if (hit) {
+            const n = (retries.get(hit.id) ?? 0) + 1;
+            retries.set(hit.id, n);
+            fired.add(hit.id);
+            if (hit.action === 'fail') {
+              run.failedStep = i;
+              throw ruleFailure(hit);
+            }
+            if (n > hit.maxRetries) {
+              const why = `Rule "${hit.name}" triggered (gave up after ${hit.maxRetries} ${hit.action === 'login' ? 'tries' : 'retries'})`;
+              if ((hit.action === 'retry' || hit.action === 'login') && !this.isHeadless()) {
+                this.handOver(run, i, `${why} - sort it out in the browser, then press “Resume auto” (or run / skip steps yourself).`, `${why} - paused for you`);
+                continue;
+              }
+              run.failedStep = i;
+              throw new Error(why);
+            }
+            if (hit.action === 'retry') {
+              const wait = hit.waitMs ?? 4000;
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${hit.name}" → clicking again in ${Math.round(wait / 1000)}s (retry ${n}/${hit.maxRetries})` });
+              this.log(`Run #${run.index + 1}: rule "${hit.name}" → retrying step ${i + 1} (${n}/${hit.maxRetries})`, run.index);
+              await page.waitForTimeout(wait);
+              continue; // same i → repeat this step
+            }
+            if (hit.action === 'login') {
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${hit.name}" → logging in with the same email + password` });
+              this.log(`Run #${run.index + 1}: rule "${hit.name}" → logging in as ${run.identity.email}`, run.index);
+              const clickPace: [number, number] = [pace.afterClickMinMs ?? 1500, pace.afterClickMaxMs ?? 3500];
+              try {
+                await logInInstead(ctx, {
+                  beforeClick: pace.enabled ? [pace.stepMinMs, pace.stepMaxMs] : [500, 1000],
+                  afterClick: clickPace,
+                  say: (m) => {
+                    this.live(run, `Logging in: ${m}…`);
+                    this.log(`Run #${run.index + 1}: log in - ${m}`, run.index);
+                  },
+                });
+              } catch (e) {
+                const why = (e as Error).message.split('\n')[0];
+                if (this.isHeadless()) {
+                  run.failedStep = i;
+                  throw new Error(`Logging in after "already an account" failed: ${why}`);
+                }
+                this.handOver(run, i + 1, `Log in got stuck: ${why}. Finish logging in in the browser, then press “Resume auto” to carry on from step ${i + 2}.`, `log in got stuck (${why}) - paused for you`);
+                i++;
+                continue;
+              }
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'ok', message: 'logged in with the same email + password - carrying on with the next step' });
+              readyUrl = page.url();
+              i++;
+              continue;
+            }
+            if (record) {
+              // never silently replace data the user typed in - fail the row so it can be fixed on the Test data tab
+              run.failedStep = i;
+              throw new Error(
+                this.opts.dataset
+                  ? `Rule "${hit.name}" triggered - the site rejected this row's data; fix it on the Test data tab and run it again`
+                  : `Rule "${hit.name}" triggered - the site rejected the values you entered; change them and run the test again`,
+              );
+            }
+            const before = hit.regenerate.map((f) => `${f}`).join(', ');
+            regenerateFields(run.identity, hit.regenerate, data, run.index);
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${hit.name}" → regenerated ${before}, retry ${n}/${hit.maxRetries}` });
+            this.log(`Run #${run.index + 1}: rule "${hit.name}" → new ${before}: ${run.identity.email}`, run.index);
+            // re-fill every earlier step that uses a regenerated field, then repeat this submit
+            for (let j = 0; j < i; j++) {
+              const s = steps[j];
+              // the signature is built from the names, so it is re-filled whenever a name changes
+              const uses = s.field === 'eSignature' ? ['eSignature', 'firstName', 'lastName'] : [s.field];
+              const namesChanged = hit.regenerate.includes('eSignature') && ['firstName', 'lastName'].includes(s.field);
+              if (!uses.some((f) => hit.regenerate.includes(f as typeof s.field)) && !namesChanged) continue;
+              try {
+                const value = await executeStep(ctx, s);
+                push({ stepIndex: j, action: s.action, field: s.field, status: 'ok', value, message: 're-filled' });
+              } catch (e) {
+                push({ stepIndex: j, action: s.action, field: s.field, status: 'skipped', message: `re-fill failed: ${(e as Error).message}` });
+              }
+            }
+            continue; // same i → re-run the submit step
+          }
+        }
+        } catch (e) {
+          if (e instanceof RuleFailure) throw e; // "fail the run" → end it now, even mid-recovery / in manual mode
+          if (e instanceof RestartRun) throw e; // start over (handled around the whole run)
+          // in manual mode a failed step doesn't end the run: it stays on that step so you can
+          // fix things in the browser, then run it again, skip it, or finish the run yourself
+          // the check may have popped up while this step was running (e.g. after a click)
+          if (!isManual() && !this.stopped && (await this.handOverIfHumanCheck(run, page, i, interrupted))) {
+            run.failedStep = undefined;
+            continue;
+          }
+          if (!isManual() && !this.stopped && recovering() && !this.isHeadless()) {
+            run.failedStep = undefined;
+            const msg = (e as Error).message.split('\n')[0];
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: msg });
+            this.handOver(run, i, `Step ${i + 1} got stuck: ${msg}. Fix it in the browser, then press “Resume auto” (or run / skip steps yourself).`, 'stuck after the log-in recovery - paused for you');
+            continue;
+          }
+          if (!isManual() || this.stopped) throw e;
+          run.failedStep = undefined;
+          const msg = (e as Error).message.split('\n')[0];
+          push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: `${msg} - waiting for you (manual)` });
+          this.log(`Run #${run.index + 1}: step ${i + 1} failed in manual mode - waiting for you`, run.index);
+          continue;
+        }
+        i++;
+      }
+
+      if (manualResult || runCtl.finished) return finishedByYou();
+
+      // result page: after the last step keep watching for the outcome ("Our Terms" → tick + Continue,
+      // "Choose a deposit" → success, "We couldn't verify you" → fail). Only real runs reach this far.
+      const endRules = rules.filter((r) => r.enabled && isEndRule(r) && r.action !== 'ignore');
+      const goal = endRules.find((r) => r.action === 'success');
+      let reachedGoal = false;
+      if (!dryRun && reachedEnd && endRules.length) {
+        const last = Math.max(0, steps.length - 1);
+        const clickPace: [number, number] = [pace.afterClickMinMs ?? 1500, pace.afterClickMaxMs ?? 3500];
+        for (;;) {
+          if (this.stopped) throw new Error('Stopped');
+          if (runCtl.restart) throw new RestartRun(runCtl.restart);
+          if (runCtl.finished) return finishedByYou();
+          if (isManual()) {
+            // taken over while waiting for the result page: wait for "Mark done / failed" (or "Resume auto")
+            cutSeen = false;
+            const g = await this.gate(run, steps.length, steps.length, failNow);
+            if (g.kind === 'finish') return finishedByYou();
+            continue;
+          }
+          this.live(run, 'Waiting for the result page…');
+          cutSeen = false;
+          const hit = await orCut(detectRule(page, rules, 'end', fired, failNow));
+          if (cutSeen) continue; // a live-panel button was pressed - handled at the top of the loop
+          if (!hit) {
+            if (goal) {
+              run.failedStep = last;
+              throw new Error(`Rule "${goal.name}": the page didn't show up within ${Math.round(goal.timeoutMs / 1000)}s`);
+            }
+            break;
+          }
+          fired.add(hit.id);
+          if (hit.action === 'success') {
+            push({ stepIndex: last, action: steps[last].action, field: steps[last].field, status: 'rule', message: `"${hit.name}" → run succeeded` });
+            this.log(`Run #${run.index + 1}: rule "${hit.name}" → success`, run.index);
+            reachedGoal = true;
+            break;
+          }
+          if (hit.action === 'acceptTerms' || hit.action === 'jobInfo' || hit.action === 'clickContinue') {
+            const n = (retries.get(hit.id) ?? 0) + 1;
+            retries.set(hit.id, n);
+            if (n > Math.max(1, hit.maxRetries)) {
+              run.failedStep = last;
+              throw new Error(`Rule "${hit.name}" triggered (still on that page after ${n - 1} tries)`);
+            }
+            const what = {
+              acceptTerms: ['ticking the boxes and clicking Continue', 'Terms'],
+              jobInfo: ['picking the job again, Continue, "This information is correct"', 'Information update'],
+              clickContinue: ['clicking Continue', hit.name.split('→')[0].trim()],
+            }[hit.action];
+            push({ stepIndex: last, action: steps[last].action, field: steps[last].field, status: 'rule', message: `"${hit.name}" → ${what[0]}` });
+            const ropts = {
+              beforeClick: (pace.enabled ? [pace.stepMinMs, pace.stepMaxMs] : [500, 1000]) as [number, number],
+              afterClick: clickPace,
+              say: (m: string) => {
+                this.live(run, `${what[1]}: ${m}…`);
+                this.log(`Run #${run.index + 1}: ${what[1].toLowerCase()} - ${m}`, run.index);
+              },
+            };
+            try {
+              if (hit.action === 'acceptTerms') await acceptTerms(ctx, ropts);
+              else if (hit.action === 'clickContinue') await clickContinue(ctx, ropts);
+              else await updateJobInfo(ctx, ropts, steps, (s) => !s.when || conditionValue(s.when.field, run.identity!) === s.when.equals);
+            } catch (e) {
+              run.failedStep = last;
+              throw new Error(`Rule "${hit.name}": ${(e as Error).message.split('\n')[0]}`);
+            }
+            await waitForPageReady(page, config.stepTimeoutMs, 3000).catch(() => {});
+            // the page may take a moment to move on - don't treat it as "still on that page" straight away
+            for (const until = Date.now() + 8000; Date.now() < until && (await matchRuleNow(page, [hit])); ) await page.waitForTimeout(500);
+            continue; // keep waiting for the result
+          }
+          if (hit.action === 'retry') {
+            // e.g. "We've got an issue on our end…" after "Verify my identity" → click that button again
+            const n = (retries.get(hit.id) ?? 0) + 1;
+            retries.set(hit.id, n);
+            let k = steps.length - 1;
+            while (k > 0 && steps[k].action !== 'click') k--;
+            const btn = steps[k];
+            if (n > hit.maxRetries || btn?.action !== 'click') {
+              run.failedStep = last;
+              throw new Error(`Rule "${hit.name}" triggered (gave up after ${hit.maxRetries} retries)`);
+            }
+            const wait = hit.waitMs ?? 4000;
+            push({ stepIndex: k, action: btn.action, field: btn.field, status: 'rule', message: `"${hit.name}" → clicking "${btn.selector?.text ?? 'the button'}" again in ${Math.round(wait / 1000)}s (retry ${n}/${hit.maxRetries})` });
+            this.log(`Run #${run.index + 1}: rule "${hit.name}" → clicking step ${k + 1} again (${n}/${hit.maxRetries})`, run.index);
+            await page.waitForTimeout(wait);
+            try {
+              await executeStep(ctx, btn);
+            } catch (e) {
+              run.failedStep = k;
+              throw new Error(`Rule "${hit.name}": couldn't click "${btn.selector?.text ?? 'the button'}" again - ${(e as Error).message.split('\n')[0]}`);
+            }
+            await waitForPageReady(page, config.stepTimeoutMs, 3000).catch(() => {});
+            await page.waitForTimeout(between(...clickPace));
+            // the old message may still be on screen while the site works on the new click - give it time to go away
+            for (const until = Date.now() + 8000; Date.now() < until && (await matchRuleNow(page, [hit])); ) await page.waitForTimeout(500);
+            continue; // keep waiting for the result
+          }
+          // "fail the run" (or any other rule that shows up on the result page)
+          run.failedStep = last;
+          throw ruleFailure(hit);
+        }
+      }
+      if (failSeen) {
+        run.failedStep = Math.max(0, steps.length - 1);
+        throw ruleFailure(failSeen);
+      }
+
+      if (!dryRun && reachedEnd && !reachedGoal && config.success.kind !== 'none' && config.success.value) {
+        const { kind, value, timeoutMs } = config.success;
+        if (kind === 'urlContains') await page.waitForURL((u) => u.href.includes(value), { timeout: timeoutMs });
+        else if (kind === 'text') await page.getByText(value).first().waitFor({ state: 'visible', timeout: timeoutMs });
+        else await page.locator(value).first().waitFor({ state: 'visible', timeout: timeoutMs });
+      }
+      run.status = dryRun ? 'dry-run-ok' : 'success';
+    } catch (e) {
+      if ((e instanceof RestartRun || runCtl.restart) && !this.stopped) {
+        restartAs = runCtl.restart ?? (e as RestartRun).proxy;
+        restartWhy = runCtl.restart ? 'restarted by you' : (e as RestartRun).why;
+        return; // (the finally below closes this browser; the run starts over after it)
+      }
+      if (runCtl.finished && !this.stopped) {
+        // "Mark done / failed" pressed while something was still going on - your call wins over that error
+        finishedByYou();
+        return;
+      }
+      // a run cut short by Stop counts as failed (its test-data row too); runs that never started stay "stopped"
+      run.status = 'failed';
+      run.error = this.stopped ? 'Stopped by you' : (e as Error).message.split('\n')[0];
+      if (this.stopped) {
+        this.cutShort = true;
+        run.failedStep = undefined;
+      }
+      if (run.failedStep !== undefined) {
+        const s = steps[run.failedStep];
+        run.log.push({ stepIndex: run.failedStep, action: s.action, field: s.field, status: 'failed', message: run.error, ms: 0 });
+        // what the page actually contained when the step gave up (for "Copy report")
+        if (openedPage && !this.stopped) {
+          run.diag = await Promise.race([
+            collectPageDiag(openedPage),
+            new Promise<undefined>((r) => setTimeout(() => r(undefined), 8000)),
+          ]).catch(() => undefined);
+        }
+      }
+      this.log(`Run #${run.index + 1} FAILED: ${run.error}`, run.index);
+    } finally {
+      failWatch?.stop();
+      if (restartAs) {
+        // starting over: close this attempt's browser and nothing else (no screenshot, row update or IP rotation)
+        this.ctl.delete(run.index);
+        if (context) {
+          await context.close().catch(() => {});
+          this.contexts.delete(context);
+        }
+        this.save(true);
+        // eslint-disable-next-line no-unsafe-finally
+        return this.runOne(run, used, restartAs, restartWhy);
+      }
+      run.finalUrl = openedPage?.url();
+      // (no screenshot of the final page any more - not needed)
+      run.finishedAt = new Date().toISOString();
+      run.waiting = false;
+      this.ctl.delete(run.index);
+      this.lastEndedByYou = byYou || this.stopped;
+      this.live(run);
+      if (run.proxy && proxyCfg?.saveData) {
+        run.proxy.blocked = blocked;
+        this.log(`Run #${run.index + 1}: save-data skipped ${blocked} image/video/font file(s)`, run.index);
+      }
+      // dry run from the app: leave the window open so you can see where it ended
+      // (not when you ended it yourself with "Mark done / failed": then it closes straight away)
+      if (this.opts.keepOpenMs && dryRun && !this.stopped && !byYou && openedPage && !openedPage.isClosed()) {
+        this.save(true);
+        this.log(`Run #${run.index + 1}: ${run.status} - the browser stays open so you can look around. Close the window (or press Stop) when you're done.`, run.index);
+        await Promise.race([
+          openedPage.waitForEvent('close', { timeout: 0 }).catch(() => {}),
+          new Promise((r) => setTimeout(r, this.opts.keepOpenMs)),
+        ]);
+      }
+      if (context) {
+        await Promise.race([context.close().catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
+        this.contexts.delete(context);
+      }
+      this.save(true);
+      if (run.status !== 'failed') this.log(`Run #${run.index + 1}: ${run.status}`, run.index);
+      if (record && !dryRun && (run.status === 'success' || run.status === 'failed')) {
+        try {
+          this.opts.onRecordDone?.(record.id, run.status === 'success' ? 'used' : 'failed', run.error, this.batch.id);
+        } catch (e) {
+          this.log(`Run #${run.index + 1}: could not update the test-data row: ${(e as Error).message}`, run.index);
+        }
+      }
+      // rotate the IP after every automation (provider "change IP" link, if set)
+      if (proxyCfg?.rotateUrl.trim() && !this.stopped) {
+        try {
+          const body = await hitRotateUrl(proxyCfg);
+          this.log(`Run #${run.index + 1}: proxy IP rotated${body ? ` - ${body}` : ''}`, run.index);
+        } catch (e) {
+          this.log(`Run #${run.index + 1}: proxy rotate link failed: ${(e as Error).message}`, run.index);
+        }
+      }
+    }
+  }
+
+  /** Pick the next proxy, open the context through it and (optionally) verify the exit IP/country. Tries up to 3 proxies. */
+  private async connectViaProxy(run: RunResult, cfg: ProxySettings, openContext: (p?: PwProxy) => Promise<Page>): Promise<Page> {
+    const n = run.index + 1;
+    // a fresh session id gives a new IP even on the same line, so 3 tries make sense with 1 line too
+    const tries = cfg.checkExit ? (cfg.freshSession ? 3 : Math.min(3, Math.max(2, parseProxyList(cfg).ok.length))) : 1;
+    const keep = Math.max(1, this.opts.config.concurrency || 1); // the run before + those running next to it
+    const want = cfg.expectCountry.trim().toUpperCase();
+    let lastErr = '';
+    for (let a = 1; a <= tries; a++) {
+      if (this.stopped) throw new Error('Stopped');
+      const picked = pickProxy(cfg);
+      run.proxy = { label: picked.label };
+      this.runProxy.set(run.index, { proxy: picked.proxy, label: picked.label });
+      const page = await openContext(picked.proxy);
+      if (!cfg.checkExit) {
+        this.log(`Run #${n}: via proxy ${picked.label}`, run.index);
+        return page;
+      }
+      try {
+        const info = await lookupExit(async (u) => (await page.context().request.get(u, { timeout: 15000 })).json());
+        Object.assign(run.proxy, { ip: info.ip, country: info.country, city: info.city });
+        if (want && info.country !== want) throw new Error(`exit country is ${info.country || '?'} (${info.ip}), expected ${want}`);
+        if (recentExitIps.has(info.ip) && a < tries) throw new Error(`same IP as a run just before (${info.ip})`);
+        recentExitIps.remember(info.ip, keep);
+        this.log(`Run #${n}: via proxy ${picked.label} → ${info.ip} ${[info.city, info.region, info.country].filter(Boolean).join(', ')}`, run.index);
+        this.save();
+        return page;
+      } catch (e) {
+        lastErr = (e as Error).message.split('\n')[0];
+        this.log(`Run #${n}: proxy ${picked.label} rejected - ${lastErr}${a < tries ? ' - trying the next proxy' : ''}`, run.index);
+      }
+    }
+    throw new Error(`Proxy check failed: ${lastErr}`);
+  }
+}
+
+function valueBlankSafe(field: 'middleName' | 'address2', run: RunResult) {
+  return !!run.identity?.[field];
+}

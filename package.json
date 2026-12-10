@@ -1,0 +1,63 @@
+{
+  "name": "lancaster-helper",
+  "productName": "Lancaster Helper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Record / map / replay registration flows against a staging site with a fresh browser profile per run.",
+  "author": "Lancaster Helper",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "setup": "npm install && npm run setup:browsers",
+    "setup:browsers": "playwright install chromium",
+    "start": "tsx src/server.ts",
+    "dev": "tsx watch src/server.ts",
+    "start:app": "npm run build && electron .",
+    "build": "node scripts/build.mjs",
+    "build:exe": "npm run check:types && npm run clean && npm run build && electron-builder --win portable",
+    "build:dir": "npm run build && electron-builder --win dir",
+    "build:variant": "node scripts/build-variant.mjs",
+    "clean": "node -e \"for (const d of ['dist', 'release']) require('fs').rmSync(d, { recursive: true, force: true })\"",
+    "check:types": "tsc --noEmit",
+    "test": "tsx test/selftest.ts",
+    "check": "npm run check:types && npm run test"
+  },
+  "dependencies": {
+    "playwright": "^1.65.1",
+    "playwright-core-camoufox": "npm:playwright-core@1.62.0"
+  },
+  "devDependencies": {
+    "@faker-js/faker": "^10.6.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "build": {
+    "appId": "local.lancaster.helper",
+    "productName": "Lancaster Helper",
+    "asar": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**",
+      "dist/**",
+      "public/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "portable",
+      "icon": "build/icon.ico",
+      "signExecutable": false
+    },
+    "portable": {
+      "artifactName": "LancasterHelper-${version}-portable.exe"
+    }
+  }
+}

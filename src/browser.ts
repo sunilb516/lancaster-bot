@@ -1,0 +1,167 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { chromium, firefox, type Browser, type LaunchOptions } from 'playwright';
+import type { BrowserChoice } from './types';
+
+export const BROWSERS: { value: BrowserChoice; label: string; engine: 'chromium' | 'firefox'; hint: string }[] = [
+  { value: 'chromium', label: 'Bundled Chromium', engine: 'chromium', hint: 'Playwright’s own Chromium' },
+  { value: 'chrome', label: 'Google Chrome', engine: 'chromium', hint: 'the Chrome installed on this PC' },
+  { value: 'msedge', label: 'Microsoft Edge', engine: 'chromium', hint: 'the Edge installed on this PC' },
+  { value: 'firefox', label: 'Firefox', engine: 'firefox', hint: 'Playwright’s Firefox build (normal Firefox cannot be automated)' },
+  { value: 'camoufox', label: 'Camoufox', engine: 'firefox', hint: 'Firefox-based browser, found in its install folder' },
+];
+
+export const isBrowserChoice = (v: unknown): v is BrowserChoice => BROWSERS.some((b) => b.value === v);
+export const engineOf = (c: BrowserChoice) => BROWSERS.find((b) => b.value === c)?.engine ?? 'chromium';
+
+const exists = (p?: string | null) => !!p && fs.existsSync(p);
+const winPaths = (...rel: string[]) =>
+  [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean).flatMap((base) => rel.map((r) => path.join(base!, r)));
+
+/** Camoufox: CAMOUFOX_PATH, or the newest build fetched by `camoufox fetch` (…\camoufox\camoufox\Cache\…). */
+export function findCamoufox(): string | null {
+  if (exists(process.env.CAMOUFOX_PATH)) return process.env.CAMOUFOX_PATH!;
+  const exe = process.platform === 'win32' ? 'camoufox.exe' : process.platform === 'darwin' ? 'Camoufox.app/Contents/MacOS/camoufox' : 'camoufox';
+  const roots = [
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'camoufox', 'camoufox', 'Cache'),
+    process.env.HOME && path.join(process.env.HOME, '.cache', 'camoufox'),
+    process.env.HOME && path.join(process.env.HOME, 'Library', 'Caches', 'camoufox'),
+  ].filter(Boolean) as string[];
+  const found: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (exists(path.join(dir, exe))) found.push(path.join(dir, exe));
+    if (depth <= 0) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) if (e.isDirectory()) walk(path.join(dir, e.name), depth - 1);
+  };
+  for (const r of roots) walk(r, 3);
+  if (!found.length) return null;
+  return found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+}
+
+const safeExe = (fn: () => string) => {
+  try {
+    return fn();
+  } catch {
+    return '';
+  }
+};
+
+/** Which browsers can be launched on this machine (for the UI). */
+export function browserAvailability(): Record<BrowserChoice, { ok: boolean; path?: string }> {
+  const win = process.platform === 'win32';
+  const chromePath = win ? winPaths('Google\\Chrome\\Application\\chrome.exe').find(exists) : undefined;
+  const edgePath = win ? winPaths('Microsoft\\Edge\\Application\\msedge.exe').find(exists) : undefined;
+  const bundled = safeExe(() => chromium.executablePath());
+  const ff = safeExe(() => firefox.executablePath());
+  const camou = findCamoufox();
+  return {
+    chromium: { ok: exists(bundled) || !!edgePath || !!chromePath, path: exists(bundled) ? bundled : undefined },
+    chrome: { ok: win ? !!chromePath : true, path: chromePath },
+    msedge: { ok: win ? !!edgePath : true, path: edgePath },
+    firefox: { ok: exists(ff), path: exists(ff) ? ff : undefined },
+    camoufox: { ok: !!camou, path: camou ?? undefined },
+  };
+}
+
+export function playwrightVersion() {
+  // the bundle's own require first (desktop app; resolves next to dist/), then the project folder (dev server)
+  const reqs = [typeof require === 'function' ? require : null, createRequire(path.join(process.cwd(), 'noop.js'))];
+  for (const req of reqs) {
+    try {
+      if (req) return JSON.parse(fs.readFileSync(req.resolve('playwright-core/package.json'), 'utf8')).version;
+    } catch {}
+  }
+  return 'unknown';
+}
+
+/**
+ * Camoufox speaks the Firefox protocol of an older Playwright (its Python wrapper ships 1.62).
+ * Newer Playwright sends options Camoufox rejects, so Camoufox is driven by a pinned
+ * playwright-core 1.62 copy (package alias "playwright-core-camoufox"); everything else uses ours.
+ */
+function camoufoxDriver(): typeof firefox | null {
+  // CJS bundle (desktop app): the bundle's own require resolves next to dist/; dev server (ESM): resolve from the project folder
+  const reqs = [typeof require === 'function' ? require : null, createRequire(path.join(process.cwd(), 'noop.js'))];
+  for (const req of reqs) {
+    try {
+      if (req) return req('playwright-core-camoufox').firefox;
+    } catch {}
+  }
+  return null;
+}
+
+const notInstalled =(msg: string) => /Executable doesn't exist|is not found|not found at|install/i.test(msg);
+
+/**
+ * Launch the chosen browser.
+ * Chromium family: if the bundled Chromium isn't installed (e.g. the .exe was copied to another PC),
+ * fall back to Edge, then Chrome. Firefox family: no fallback - a clear error instead.
+ */
+export async function launchBrowser(choice: string | undefined, launchOpts: LaunchOptions = {}): Promise<Browser> {
+  const c: BrowserChoice = isBrowserChoice(choice) ? choice : 'chromium';
+  // No permission pop-ups ("Know your location", "Access other apps and services on this device",
+  // notifications, camera…): they are answered "Block" automatically instead of stopping the run.
+  const opts: LaunchOptions = { ...launchOpts, args: [...(launchOpts.args ?? []), '--deny-permission-prompts', '--disable-notifications'] };
+
+  if (engineOf(c) === 'firefox') {
+    const { args: _chromiumArgs, ...rest } = opts; // our extra args are Chromium flags
+    const ffOpts: LaunchOptions = {
+      ...rest,
+      firefoxUserPrefs: {
+        'permissions.default.geo': 2,
+        'permissions.default.desktop-notification': 2,
+        'permissions.default.camera': 2,
+        'permissions.default.microphone': 2,
+        'permissions.default.xr': 2,
+        ...rest.firefoxUserPrefs,
+      },
+    };
+    if (c === 'camoufox') {
+      const exe = findCamoufox();
+      if (!exe) throw new Error('Camoufox not found. Install it (pip install camoufox && camoufox fetch) or set CAMOUFOX_PATH to camoufox.exe.');
+      // try the pinned Camoufox-compatible driver first, then our own Playwright
+      const drivers = [camoufoxDriver(), firefox].filter(Boolean) as (typeof firefox)[];
+      let lastMsg = '';
+      for (const drv of drivers) {
+        const b = await drv.launch({ ...ffOpts, executablePath: exe });
+        // if the driver's protocol doesn't match this Camoufox build, contexts can't open
+        try {
+          await (await b.newContext()).close();
+          return b;
+        } catch (e) {
+          await b.close().catch(() => {});
+          lastMsg = (e as Error).message;
+          if (!/Protocol error|not described in this scheme|failed to call method/i.test(lastMsg)) throw e;
+        }
+      }
+      throw new Error(`This Camoufox build (${exe}) doesn't match the Playwright versions in this app (${playwrightVersion()}). Update Camoufox ("camoufox fetch") or use Firefox / Chrome / Edge instead.`);
+    }
+    try {
+      return await firefox.launch(ffOpts);
+    } catch (e) {
+      if (notInstalled((e as Error).message)) throw new Error('Playwright Firefox is not installed. Run: npx playwright install firefox');
+      throw e;
+    }
+  }
+
+  const first = c !== 'chromium' ? c : undefined;
+  const order = [first, ...['msedge', 'chrome'].filter((x) => x !== first)];
+  let lastErr: unknown;
+  for (const ch of order) {
+    try {
+      return await chromium.launch({ ...opts, channel: ch });
+    } catch (e) {
+      lastErr = e;
+      // only fall back when the browser simply isn't installed
+      if (!notInstalled((e as Error).message)) throw e;
+    }
+  }
+  throw lastErr;
+}
