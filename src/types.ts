@@ -421,8 +421,12 @@ export interface Batch {
 
 /** A disposable inbox made on mail.tm (Temp mail tab). */
 export interface TempMailAccount {
-  /** mail.tm's account id */
+  /** mail.tm's account id ("gm-<name>" for Guerrilla Mail) */
   id: string;
+  /** who runs the inbox: mail.tm (default) or Guerrilla Mail (no password; mail kept about an hour) */
+  provider?: 'mailtm' | 'guerrilla';
+  /** Guerrilla Mail: when the session (token) was last opened */
+  sessionAt?: string;
   address: string;
   password: string;
   /** mail.tm login token (renewed with the password when it expires) */

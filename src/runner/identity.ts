@@ -1,4 +1,5 @@
 import { fakerEN_CA as faker } from '@faker-js/faker';
+import { randomName } from '../names';
 import crypto from 'node:crypto';
 import { EMPLOYED_STATUS, JOB_INDUSTRIES, JOB_STATUSES, JOB_TITLES, PROVINCES } from '../catalog';
 import type { DataSettings, FieldType, Identity, Step } from '../types';
@@ -110,8 +111,7 @@ function makePostal(firstLetter: string) {
 }
 
 export function generateIdentity(d: DataSettings, index: number): Identity {
-  const firstName = faker.person.firstName();
-  const lastName = faker.person.lastName();
+  const { firstName, lastName } = randomName(); // the big name pool (src/names.ts)
   const middleName = crypto.randomInt(100) < d.middleNameChance ? faker.person.middleName() : '';
   const dob = makeDob(d);
   const provs = d.provinces.length ? PROVINCES.filter((p) => d.provinces.includes(p.code)) : PROVINCES;

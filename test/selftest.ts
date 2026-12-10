@@ -207,6 +207,12 @@ console.log('\n4c) "Your account has been put on hold" toast');
 console.log('\n5) Test data');
 const ds = await import('../src/dataset');
 check(ds.COLUMNS.map((c) => c.key).join() === 'email,firstName,lastName', 'test-data columns: Email, First name, Last name');
+{
+  const nm = await import('../src/names');
+  const got = nm.uniqueNames(2000, ['Amber Carter']);
+  const keys = new Set(got.map((p) => `${p.firstName} ${p.lastName}`.toLowerCase()));
+  check(nm.FIRST_NAMES.length > 3000 && nm.LAST_NAMES.length > 800 && got.length === 2000 && keys.size === 2000 && !keys.has('amber carter'), `name pool: ${nm.FIRST_NAMES.length} first × ${nm.LAST_NAMES.length} last names; 2000 asked → all different`);
+}
 const ExcelJS = (await import('exceljs')).default;
 const wb = new ExcelJS.Workbook();
 const ws = wb.addWorksheet('Sheet1');

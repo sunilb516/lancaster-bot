@@ -625,7 +625,7 @@ function connectEvents() {
       }
       S.ds.summary = fresh.summary;
     }
-    if (S.tab === 'data' && !document.activeElement?.closest?.('table.dsgrid')) render();
+    if (S.tab === 'data' && !document.activeElement?.closest?.('table.dsgrid') && !$('.ipick-pop')) render();
     else renderNav();
   });
   es.addEventListener('record', async (e) => {
@@ -854,6 +854,139 @@ function coverage(f) {
   </section>`;
 }
 
+// ---- searchable picker for Temp mail inboxes (values dialog, test-data grid) ----
+/** `text` with the part matching `q` marked */
+function markMatch(text, q) {
+  const s = String(text ?? '');
+  const i = q ? s.toLowerCase().indexOf(q) : -1;
+  return i < 0 ? esc(s) : `${esc(s.slice(0, i))}<mark>${esc(s.slice(i, i + q.length))}</mark>${esc(s.slice(i + q.length))}`;
+}
+/** an address as "name" (bold) + "@domain" (muted); the search match is marked */
+function addrHtml(address, q = '') {
+  const s = String(address ?? '');
+  const at = s.lastIndexOf('@');
+  const i = q ? s.toLowerCase().indexOf(q) : -1;
+  // mark across the whole address, then split the marked text at the @
+  const parts = at < 0 ? [s, ''] : [s.slice(0, at), s.slice(at)];
+  const seg = (from, to) => {
+    const a = Math.max(from, i), b = Math.min(to, i + q.length);
+    const t = s.slice(from, to);
+    if (i < 0 || a >= b) return esc(t);
+    return `${esc(s.slice(from, a))}<mark>${esc(s.slice(a, b))}</mark>${esc(s.slice(b, to))}`;
+  };
+  return parts[1] ? `<span class="addr-local">${seg(0, at)}</span><span class="addr-dom">${seg(at, s.length)}</span>` : `<span class="addr-local">${seg(0, s.length)}</span>`;
+}
+const inboxPickBtn = (value, attrs = '', placeholder = 'Pick an inbox') =>
+  `<button type="button" class="ipick-btn" ${attrs}><span class="ipick-val">${value ? addrHtml(value) : `<span class="ipick-ph">${esc(placeholder)}</span>`}</span><span class="ipick-chev">${icon('chevD', 15)}</span></button>`;
+
+let closeInboxPicker = () => {};
+/**
+ * A drop-down list of inboxes with a search box, under (or above) `anchor`.
+ * onPick(address) - or onPick('__new') for "+ Make a new inbox" (when allowNew).
+ */
+function openInboxPicker(anchor, { inboxes, value = '', onPick, allowNew = false, emptyText = 'No unused inboxes left' }) {
+  if (anchor.classList.contains('open')) return closeInboxPicker(); // a second click on it closes it
+  closeInboxPicker();
+  const cur = String(value || '').toLowerCase();
+  const pop = document.createElement('div');
+  pop.className = 'ipick-pop';
+  pop.innerHTML = `<div class="ipick-search">${icon('search', 15)}<input type="text" placeholder="Search ${inboxes.length} inbox${inboxes.length === 1 ? '' : 'es'}…" aria-label="Search inboxes" spellcheck="false"><span class="ipick-count"></span></div>
+    <div class="ipick-list" role="listbox"></div>
+    ${allowNew ? `<div class="ipick-foot"><button type="button" class="ipick-opt" data-v="__new"><span class="ipick-check">${icon('plus', 15)}</span><span class="ipick-main">Make a new inbox</span></button></div>` : ''}`;
+  document.body.appendChild(pop);
+  anchor.classList.add('open');
+  const input = $('input', pop);
+  const list = $('.ipick-list', pop);
+  const providers = new Set(inboxes.map((a) => a.provider || 'mailtm'));
+  const PROV = { mailtm: 'mail.tm', guerrilla: 'Guerrilla Mail' };
+  let active = 0;
+
+  const opts = () => $$('.ipick-opt', pop);
+  const setActive = (n) => {
+    const all = opts();
+    if (!all.length) return;
+    active = (n + all.length) % all.length;
+    all.forEach((o, k) => o.classList.toggle('active', k === active));
+    all[active].scrollIntoView({ block: 'nearest' });
+  };
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const shown = inboxes.filter((a) => !q || a.address.toLowerCase().includes(q));
+    const row = (a) => {
+      const meta = [a.unseen ? `<span class="ipick-tag" style="background:var(--accent-soft);color:var(--accent-fg)">${a.unseen} new</span>` : a.count ? `<span>${plural(a.count, 'mail')}</span>` : ''].join('');
+      return `<button type="button" class="ipick-opt ${a.address.toLowerCase() === cur ? 'sel' : ''}" role="option" data-v="${esc(a.address)}">
+          <span class="ipick-check">${a.address.toLowerCase() === cur ? icon('check', 15) : ''}</span>
+          <span class="ipick-main">${addrHtml(a.address, q)}</span><span class="ipick-side">${meta}</span></button>`;
+    };
+    let html = '';
+    if (providers.size > 1) {
+      for (const p of ['mailtm', 'guerrilla']) {
+        const g = shown.filter((a) => (a.provider || 'mailtm') === p);
+        if (g.length) html += `<div class="ipick-group">${PROV[p]} · ${g.length}</div>${g.map(row).join('')}`;
+      }
+    } else html = shown.map(row).join('');
+    list.innerHTML = html || `<div class="ipick-empty">${inboxes.length ? `No inbox matches “${esc(input.value.trim())}”` : esc(emptyText)}</div>`;
+    $('.ipick-count', pop).textContent = q ? `${shown.length} of ${inboxes.length}` : '';
+    const selIdx = opts().findIndex((o) => o.classList.contains('sel'));
+    setActive(q || selIdx < 0 ? 0 : selIdx);
+  };
+  const place = () => {
+    const r = anchor.getBoundingClientRect();
+    const width = Math.min(Math.max(r.width, 360), innerWidth - 16);
+    const below = innerHeight - r.bottom - 12;
+    const above = r.top - 12;
+    const up = below < 260 && above > below;
+    const room = Math.max(160, (up ? above : below) - (allowNew ? 110 : 60));
+    list.style.maxHeight = `${Math.min(340, room)}px`;
+    pop.style.width = `${width}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - width - 8))}px`;
+    pop.style.top = up ? '' : `${r.bottom + 4}px`;
+    pop.style.bottom = up ? `${innerHeight - r.top + 4}px` : '';
+  };
+  const done = (v) => {
+    closeInboxPicker();
+    if (v !== undefined) onPick(v);
+  };
+  const onKey = (e) => {
+    // window capture runs before the dialog's own keys (Enter = OK, Escape = Cancel)
+    if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.key === 'ArrowDown') setActive(active + 1);
+    else if (e.key === 'ArrowUp') setActive(active - 1);
+    else if (e.key === 'Enter') done(opts()[active]?.dataset.v);
+    else done();
+  };
+  const onDown = (e) => !pop.contains(e.target) && !anchor.contains(e.target) && done();
+  const onScroll = (e) => !pop.contains(e.target) && done();
+  pop.addEventListener('click', (e) => {
+    const o = e.target.closest('.ipick-opt');
+    if (o) done(o.dataset.v);
+  });
+  pop.addEventListener('mousemove', (e) => {
+    const o = e.target.closest('.ipick-opt');
+    const k = opts().indexOf(o);
+    if (o && k !== active) setActive(k);
+  });
+  input.addEventListener('input', draw);
+  window.addEventListener('keydown', onKey, true);
+  document.addEventListener('mousedown', onDown, true);
+  document.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', done);
+  closeInboxPicker = () => {
+    closeInboxPicker = () => {};
+    window.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('mousedown', onDown, true);
+    document.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', done);
+    anchor.classList.remove('open');
+    pop.remove();
+  };
+  draw();
+  place();
+  input.focus();
+}
+
 // ---- flow test with values typed in by the user ----
 const MANUAL_KEY = 'lancaster.manualValues'; // kept on this PC only, for the next test
 const loadManualValues = () => {
@@ -871,15 +1004,10 @@ function manualFormHtml(v, errs, inboxes = []) {
   const sel = (k, label, list, blank) =>
     wrap(k, label, `<select data-mv="${k}"><option value="">${esc(blank)}</option>${list.map(([val, l]) => `<option value="${esc(val)}" ${String(v[k] ?? '') === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`);
   // only unused inboxes are offered (a successful run marks its inbox used)
-  const cur = String(v.email ?? '').trim().toLowerCase();
   const picker = wrap(
     'email',
-    'Email (an unused Temp mail inbox)',
-    `<select data-mv="email">
-        <option value="" ${cur ? '' : 'selected'}>${inboxes.length ? '- pick an inbox -' : '- no unused inboxes: make one below -'}</option>
-        ${inboxes.map((a) => `<option value="${esc(a.address)}" ${a.address.toLowerCase() === cur ? 'selected' : ''}>${esc(a.address)}${a.count ? ` (${a.count} mail${a.count === 1 ? '' : 's'})` : ''}</option>`).join('')}
-        <option value="__new">+ Make a new inbox</option>
-      </select>`,
+    `Email (an unused Temp mail inbox · ${plural(inboxes.length, 'left', 'left')})`,
+    `<input type="hidden" data-mv="email" value="${esc(v.email ?? '')}">${inboxPickBtn(v.email, 'data-mv-pick', inboxes.length ? 'Pick an inbox' : 'No unused inboxes - make one')}`,
     'wide',
   );
   return `<span>Typed into the form exactly as entered. Saved on this PC for your next test. The verification code is read from the inbox (the code in the mail's <code>otp-code</code> box). If the run succeeds, the inbox is marked used and won't be offered again.</span>
@@ -920,25 +1048,37 @@ async function manualValuesForm(start, { confirmText, validateOnly = false }) {
         })
         .catch((err) => toast(err.message, true));
     });
-    // "+ Make a new inbox" creates one on Temp mail and picks it
-    dlg.addEventListener('change', (e) => {
-      if (e.target.dataset?.mv !== 'email' || e.target.value !== '__new') return;
-      const before = v.email;
-      e.target.disabled = true;
-      api('POST', '/api/tempmail', { count: 1 })
-        .then(({ made }) => {
-          inboxes = [...made, ...inboxes];
-          loadTempMail().catch(() => {});
-          v = { ...read(), email: made[0].address };
-          errs = {};
-          redraw();
-          toast('New inbox ' + made[0].address);
-        })
-        .catch((err) => {
-          toast(err.message, true);
-          v = { ...read(), email: before };
-          redraw();
-        });
+    // the email: a searchable list of the unused inboxes; "+ Make a new inbox" creates one on Temp mail and picks it
+    const setEmail = (email) => {
+      v = { ...read(), email };
+      delete errs.email;
+      redraw();
+    };
+    dlg.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mv-pick]');
+      if (!btn) return;
+      e.preventDefault();
+      openInboxPicker(btn, {
+        inboxes,
+        value: read().email,
+        allowNew: true,
+        onPick: (pick) => {
+          if (pick !== '__new') return setEmail(pick);
+          btn.disabled = true;
+          $('.ipick-val', btn).innerHTML = '<span class="ipick-ph">Making a new inbox…</span>';
+          api('POST', '/api/tempmail', { count: 1 })
+            .then(({ made }) => {
+              inboxes = [...made, ...inboxes];
+              loadTempMail().catch(() => {});
+              setEmail(made[0].address);
+              toast('New inbox ' + made[0].address);
+            })
+            .catch((err) => {
+              toast(err.message, true);
+              redraw();
+            });
+        },
+      });
     });
     const ok = await p;
     v = read(); // still in the page for a moment after the dialog closes
@@ -1823,6 +1963,10 @@ function dsEditor() {
           ${btn('dsAddRows', 'Add 10', { cls: 'small ghost', attrs: 'data-n="10"' })}
           <span class="vsep"></span>
           ${btn('dsAddInboxes', 'Add Temp mail inboxes', { cls: 'small ghost', ic: 'mail', title: 'A row (with random names) for every unused Temp mail inbox that is not in this set yet' })}
+          <span class="vsep"></span>
+          ${btn('dsNames', 'Fill empty names', { cls: 'small ghost', ic: 'edit', attrs: 'data-mode="fill"', title: 'A random first / last name where one is missing' })}
+          ${btn('dsNames', 'Change names', { cls: 'small ghost', ic: 'shuffle', attrs: 'data-mode="change"', title: 'New random names: for the ticked rows, else for every row not used yet' })}
+          <span class="vsep"></span>
           ${btn('dsResetAll', 'Mark all unused', { cls: 'small ghost', ic: 'refresh', title: 'Let runs use used and failed rows again' })}
         </div>
         <div class="row">
@@ -1863,13 +2007,14 @@ function dsRow(i) {
   </tr>`;
 }
 
-/** a row's email: its own address, or one of the unused Temp mail inboxes that no other row of this set has */
-function dsInboxSelect(r) {
-  const cur = String(r.email || '').trim().toLowerCase();
+/** the unused Temp mail inboxes a row may pick: none that another row of this set has already */
+function dsFreeInboxes(r) {
   const taken = new Set(S.ds.records.filter((x) => x !== r).map((x) => String(x.email || '').trim().toLowerCase()));
-  const free = (S.tm.list || []).filter((a) => !a.usedAt && !taken.has(a.address.toLowerCase()) && a.address.toLowerCase() !== cur);
-  const own = cur ? `<option value="${esc(r.email)}" selected>${esc(r.email)}</option>` : '<option value="" selected>- pick an inbox -</option>';
-  return `<select data-f="email" class="w-email">${own}${free.map((a) => `<option value="${esc(a.address)}">${esc(a.address)}</option>`).join('')}</select>`;
+  return (S.tm.list || []).filter((a) => !a.usedAt && !taken.has(a.address.toLowerCase()));
+}
+/** a row's email: a button that opens the searchable inbox list */
+function dsInboxSelect(r) {
+  return `<div class="w-email">${inboxPickBtn(r.email, 'data-act="dsPickEmail"', 'Pick an inbox')}</div>`;
 }
 
 /** ids of the rows ticked in the test-data grid (cleared when another set is opened) */
@@ -2413,6 +2558,42 @@ const ACT = {
     const first = $(`table.dsgrid tr[data-ri="${S.ds.records.length - n}"]`);
     first?.scrollIntoView({ block: 'nearest' });
     $('input', first || document.body)?.focus();
+  },
+  dsPickEmail: (el) => {
+    const r = S.ds.records[Number(el.closest('tr').dataset.ri)];
+    openInboxPicker(el, {
+      inboxes: dsFreeInboxes(r),
+      value: r.email,
+      emptyText: 'No unused inboxes left - make some on the Temp mail tab',
+      onPick: (email) => {
+        if (email === r.email) return;
+        r.email = email;
+        markDsDirty();
+        render();
+      },
+    });
+  },
+  // names for the rows: blank ones only, or new names (selected rows, else every row not used yet)
+  dsNames: async (el) => {
+    const fillOnly = el.dataset.mode === 'fill';
+    const sel = dsSel();
+    let rows = fillOnly ? S.ds.records.filter((r) => !String(r.firstName || '').trim() || !String(r.lastName || '').trim()) : sel.size ? S.ds.records.filter((r) => sel.has(r.id)) : S.ds.records.filter((r) => r.status !== 'used');
+    if (fillOnly && sel.size) rows = rows.filter((r) => sel.has(r.id));
+    if (!rows.length) return toast(fillOnly ? 'Every row already has a first and last name' : 'No rows to change (rows marked used keep their names)');
+    if (!fillOnly && !sel.size && rows.length > 1 && !(await ask(`New names for ${plural(rows.length, 'row')}?`, 'Every row that is not used yet gets a new random first and last name. Tick rows first to change only those.', { confirmText: 'Change names' }))) return;
+    const keep = S.ds.records.filter((r) => !rows.includes(r)).map((r) => `${r.firstName} ${r.lastName}`);
+    const names = await api('POST', '/api/names', { count: rows.length, avoid: keep });
+    rows.forEach((r, k) => {
+      const p = names[k];
+      if (!p) return;
+      if (fillOnly) {
+        if (!String(r.firstName || '').trim()) r.firstName = p.firstName;
+        if (!String(r.lastName || '').trim()) r.lastName = p.lastName;
+      } else Object.assign(r, { firstName: p.firstName, lastName: p.lastName });
+    });
+    markDsDirty();
+    render();
+    toast(`${fillOnly ? 'Filled names in' : 'New names for'} ${plural(rows.length, 'row')} - review, then save`);
   },
   dsAddInboxes: async () => {
     const inboxes = await loadTempMail();
@@ -3162,8 +3343,16 @@ function viewTempMail() {
   const t = S.tm;
   const q = t.filter.trim().toLowerCase();
   const shown = q ? t.list.filter((a) => a.address.includes(q)) : t.list;
+  const domOpt = (d) => `<option value="${esc(d.domain)}" ${d.domain === t.domain ? 'selected' : ''}>@${esc(d.domain)}</option>`;
+  const group = (p, label) => {
+    const ds = t.domains.filter((d) => d.provider === p);
+    return ds.length ? `<optgroup label="${esc(label)}">${ds.map(domOpt).join('')}</optgroup>` : '';
+  };
   const domainSel = t.domains.length
-    ? `<select data-tm="domain">${t.domains.map((d) => `<option value="${esc(d)}" ${d === t.domain ? 'selected' : ''}>@${esc(d)}</option>`).join('')}</select>`
+    ? `<select data-tm="domain">
+        <option value="random" ${t.domain === 'random' ? 'selected' : ''}>Random domain (each inbox)</option>
+        ${group('mailtm', 'mail.tm (keeps mail)')}${group('guerrilla', 'Guerrilla Mail (mail kept ~1 hour)')}
+      </select>`
     : `<select disabled><option>${t.domainErr ? 'mail.tm not reachable' : 'Loading…'}</option></select>`;
   const list = `<div class="panel" style="margin:4px 2px 10px">
       <div class="grid" style="grid-template-columns: 70px 1fr; gap:8px">
@@ -3171,7 +3360,8 @@ function viewTempMail() {
         <label class="field"><span class="label">Domain</span>${domainSel}</label>
       </div>
       <label class="field" style="margin-top:8px"><span class="label">Name start (optional)</span><input data-tm="prefix" value="${esc(t.prefix)}" placeholder="e.g. qa  →  qax7k2m9@…"></label>
-      <label class="field" style="margin-top:8px"><span class="label">Password (optional)</span><input data-tm="password" value="${esc(t.password)}" placeholder="blank = a random one per inbox"></label>
+      <label class="field" style="margin-top:8px"><span class="label">Password (optional, mail.tm only)</span><input data-tm="password" value="${esc(t.password)}" placeholder="blank = a random one per inbox"></label>
+      <p class="faint small" style="margin:8px 0 0">Every address is new: never one that was made here before (deleted ones included).</p>
       ${t.domainErr ? `<p class="small err" style="margin:8px 0 0">${esc(t.domainErr)}</p>` : ''}
       <div class="row" style="margin-top:10px">${btn('tmCreate', t.creating ? 'Making…' : 'Make inboxes', { cls: 'primary', ic: 'plus', attrs: t.creating || !t.domains.length ? 'disabled' : '' })}</div>
     </div>
@@ -3212,7 +3402,11 @@ function viewTempMail() {
     const head = `<div class="detail-head">
         <div class="dh-main">
           <div class="row" style="gap:6px;flex-wrap:nowrap"><b class="mono" style="font-size:15px;overflow:hidden;text-overflow:ellipsis">${esc(a.address)}</b>${iconBtn('tmCopy', 'copy', 'Copy address', 'ghost small', `data-text="${esc(a.address)}"`)}</div>
-          <div class="dh-meta"><span>Password <span class="mono">${esc(a.password)}</span></span>${iconBtn('tmCopy', 'copy', 'Copy password', 'ghost small', `data-text="${esc(a.password)}"`)}<span class="dot-sep">Made ${ago(a.createdAt)}</span><span class="dot-sep">${a.usedAt ? `Used by <b>${esc(a.usedBy || 'a run')}</b> ${ago(a.usedAt)}` : 'Unused: the next run can take it'}</span></div>
+          <div class="dh-meta">${
+            a.provider === 'guerrilla'
+              ? '<span>Guerrilla Mail · no password · mail kept about an hour</span>'
+              : `<span>Password <span class="mono">${esc(a.password)}</span></span>${iconBtn('tmCopy', 'copy', 'Copy password', 'ghost small', `data-text="${esc(a.password)}"`)}`
+          }<span class="dot-sep">Made ${ago(a.createdAt)}</span><span class="dot-sep">${a.usedAt ? `Used by <b>${esc(a.usedBy || 'a run')}</b> ${ago(a.usedAt)}` : 'Unused: the next run can take it'}</span></div>
         </div>
         <div class="dh-actions">
           ${btn('tmUsed', a.usedAt ? 'Mark unused' : 'Mark used', { cls: 'small ghost', ic: a.usedAt ? 'refresh' : 'check', attrs: `data-id="${esc(a.id)}" data-used="${a.usedAt ? '' : '1'}"`, title: a.usedAt ? 'Let runs and pickers use this inbox again' : 'Runs and pickers skip it from now on' })}
@@ -3255,7 +3449,7 @@ Object.assign(ACT, {
     S.tm.creating = true;
     render();
     try {
-      const r = await api('POST', '/api/tempmail', { count, domain: S.tm.domain || S.tm.domains[0], prefix: S.tm.prefix, password: S.tm.password });
+      const r = await api('POST', '/api/tempmail', { count, domain: S.tm.domain || S.tm.domains[0]?.domain, prefix: S.tm.prefix, password: S.tm.password });
       S.tm.list = [...r.made, ...S.tm.list.filter((x) => !r.made.some((m) => m.id === x.id))];
       if (r.error) toast(`Made ${r.made.length} of ${count}: ${r.error}`, true);
       else toast(`Made ${plural(r.made.length, 'inbox', 'inboxes')}`);

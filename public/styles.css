@@ -600,7 +600,7 @@ table.dsgrid select { padding-right: 22px; background-position: right 6px center
 table.dsgrid tr:hover input:not(:disabled), table.dsgrid tr:hover select { border-color: var(--line); background-color: var(--input-bg); }
 table.dsgrid input:focus, table.dsgrid select:focus { border-color: var(--accent) !important; background-color: var(--input-bg) !important; }
 table.dsgrid input:disabled { background: transparent; color: var(--faint); }
-table.dsgrid .w-email { width: 220px; }
+table.dsgrid .w-email { width: 280px; }
 table.dsgrid .w-addr { width: 176px; }
 table.dsgrid .w-job { width: 210px; }
 table.dsgrid .w-dob, table.dsgrid .w-phone { width: 104px; }
@@ -801,3 +801,48 @@ fieldset.steps-lock:disabled .row-actions { display: none; }
 /* ---------- Temp mail (test tab) ---------- */
 .tm-frame { width: 100%; min-height: 520px; height: 65vh; border: 1px solid var(--line); border-radius: var(--radius-lg); background: #fff; }
 .tm-text { white-space: pre-wrap; word-break: break-word; font: 13px/1.55 var(--font-mono, ui-monospace, monospace); background: var(--bg-subtle); border-radius: var(--radius-lg); padding: 14px 16px; margin: 0; }
+
+/* ---------- searchable picker (Temp mail inboxes) ---------- */
+.ipick-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 10px;
+  background: var(--input-bg); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.ipick-btn:hover { border-color: var(--accent-line); }
+.ipick-btn:focus-visible, .ipick-btn.open { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+.ipick-btn .ipick-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ipick-btn .ipick-ph { color: var(--faint); }
+.ipick-btn .ipick-chev { color: var(--muted); flex: none; transition: transform var(--fast) var(--ease); }
+.ipick-btn.open .ipick-chev { transform: rotate(180deg); }
+.bad .ipick-btn { border-color: var(--bad); }
+td .ipick-btn { min-height: 30px; padding: 4px 8px; font-size: 13px; }
+.addr-local { font-weight: 600; }
+.addr-dom { color: var(--muted); }
+
+.ipick-pop {
+  position: fixed; z-index: 400; display: flex; flex-direction: column;
+  background: var(--bg-content); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg); overflow: hidden; animation: ipick-in var(--fast) var(--ease);
+}
+@keyframes ipick-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.ipick-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); color: var(--muted); }
+.ipick-search input { flex: 1; border: 0; outline: 0; background: transparent; font: inherit; color: var(--fg); padding: 2px 0; box-shadow: none; }
+.ipick-count { font-size: 12px; color: var(--faint); white-space: nowrap; }
+.ipick-list { overflow-y: auto; padding: 6px; max-height: 320px; }
+.ipick-group { padding: 8px 8px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
+.ipick-opt {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: var(--radius);
+  background: transparent; color: var(--fg); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer;
+}
+.ipick-opt .ipick-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ipick-opt .ipick-side { flex: none; display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--muted); }
+.ipick-opt .ipick-tag { padding: 1px 7px; border-radius: 999px; background: var(--bg-muted); color: var(--muted); }
+.ipick-opt .ipick-check { width: 16px; flex: none; color: var(--accent); }
+.ipick-opt.active { background: var(--accent-soft); }
+.ipick-opt.sel .ipick-main { color: var(--accent-fg); }
+.ipick-opt mark { background: #fff1b8; color: inherit; border-radius: 2px; padding: 0 1px; }
+.ipick-empty { padding: 18px 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.ipick-foot { border-top: 1px solid var(--line-soft); padding: 6px; }
+.ipick-foot .ipick-opt { color: var(--accent-fg); font-weight: 600; }
+@media (prefers-color-scheme: dark) { .ipick-opt mark { background: #5c4a00; } }

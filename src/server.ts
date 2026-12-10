@@ -10,6 +10,7 @@ import { BatchRunner } from './runner/runner';
 import { describeProxy, hitRotateUrl, isPerRequestRotation, parseProxyList, pickProxy, testProxy, withSession } from './proxy';
 import { batches, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
 import * as tm from './tempmail';
+import { uniqueNames } from './names';
 import { batchCsv, batchXlsx } from './runExport';
 import { COLUMNS, datasetSummary, eligibleRecords, exportCsv, exportXlsx, importFile, normalizeRecord, suggest, validateRecord, validateRecords } from './dataset';
 import type { Dataset, Flow, NetworkMode, ProxySettings, RunCommand, RunConfig, Site, TestRecord, VariantDef } from './types';
@@ -335,6 +336,13 @@ app.get('/api/datasets/columns', h(() => COLUMNS));
 // check one set of typed-in values (same rules as test-data rows) → { errors: { field: message } }
 app.post('/api/records/validate', h((req) => ({ errors: validateRecord(normalizeRecord({ ...(req.body ?? {}), id: undefined, status: 'new' })) })));
 // one random person as a test-data row (starting point for "enter values yourself")
+// random first + last names for test data ("Fill empty names" / "Change names"): all different, also from `avoid`
+app.post('/api/names', h((req) => {
+  const n = Math.floor(Number(req.body?.count) || 1);
+  if (n < 1 || n > 20000) throw bad('Ask for 1 to 20000 names');
+  const avoid = Array.isArray(req.body?.avoid) ? (req.body.avoid as unknown[]).map(String) : [];
+  return uniqueNames(n, avoid);
+}));
 app.get('/api/sample-record', h(() => {
   const i = generateIdentity(defaultDataSettings(), Math.floor(Math.random() * 100000));
   const p = (n: number) => String(n).padStart(2, '0');
