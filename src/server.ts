@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FIELD_TYPES, INDUSTRY_TITLES, JOB_INDUSTRIES, JOB_STATUSES, JOB_TITLES, PROVINCES } from './catalog';
+import { FIELD_TYPES, LEGACY_FIELD_TYPES, INDUSTRY_TITLES, JOB_INDUSTRIES, JOB_STATUSES, JOB_TITLES, PROVINCES } from './catalog';
 import { Recorder } from './recorder/recorder';
 import { FINGERPRINT_POOL_SIZE } from './runner/fingerprint';
 import { generateIdentity, jobCombos } from './runner/identity';
@@ -25,7 +25,9 @@ const APP_VERSION = process.env.AUTOREG_VERSION || process.env.npm_package_versi
 
 // a locked variant: its sites and flows come from the variant file
 if (VARIANT) seedVariant(VARIANT);
-seedSampleDataset();
+// no sample test-data set any more: its made-up emails can't receive the verification code
+// (rows need Temp mail inboxes - "Add Temp mail inboxes" on the Test data screen)
+void seedSampleDataset;
 closeOrphanBatches();
 
 /**
@@ -145,6 +147,7 @@ app.get('/api/events', (req, res) => {
 
 app.get('/api/catalog', h(() => ({
   fieldTypes: FIELD_TYPES,
+  legacyFieldTypes: LEGACY_FIELD_TYPES,
   jobStatuses: JOB_STATUSES,
   jobIndustries: JOB_INDUSTRIES,
   jobTitles: JOB_TITLES,

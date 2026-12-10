@@ -1,7 +1,7 @@
 // Test data typed in / imported by the user: column mapping, normalising, validation, Excel/CSV import + export.
 import ExcelJS from 'exceljs';
 import { EMPLOYED_STATUS, INDUSTRY_TITLES, JOB_INDUSTRIES, JOB_STATUSES, JOB_TITLES, PROVINCES } from './catalog';
-import { makeMobile, makePassword } from './runner/identity';
+import { generateIdentity, makeMobile, makePassword } from './runner/identity';
 import { newId } from './store';
 import { APP_NAME } from './variant';
 import type { DataSettings, Dataset, Identity, RecordField, RecordStatus, TestRecord } from './types';
@@ -18,6 +18,12 @@ export interface ColumnDef {
 
 /** Columns in the order shown in the grid and written to Excel/CSV. Aliases are matched after normalising headers. */
 export const COLUMNS: ColumnDef[] = [
+  { key: 'email', label: 'Email', required: true, aliases: ['email', 'emailaddress', 'mail', 'emailid'] },
+  { key: 'firstName', label: 'First name', required: true, aliases: ['firstname', 'first', 'givenname', 'fname', 'forename'] },
+  { key: 'lastName', label: 'Last name', required: true, aliases: ['lastname', 'last', 'surname', 'familyname', 'lname'] },
+];
+/** columns of the earlier sign-up form: still read from older files and kept on rows, but not shown */
+const OLD_COLUMNS: ColumnDef[] = [
   { key: 'email', label: 'Email', required: true, aliases: ['email', 'emailaddress', 'mail', 'emailid'] },
   { key: 'password', label: 'Password', required: true, aliases: ['password', 'pass', 'pwd', 'passcode'] },
   { key: 'firstName', label: 'First name', required: true, aliases: ['firstname', 'first', 'givenname', 'fname', 'forename'] },
@@ -213,7 +219,12 @@ function relatedJob(industry = '', title = '') {
   return { industry: ind, title: title.trim() || any(INDUSTRY_TITLES[ind] ?? JOB_TITLES) };
 }
 
+/** A row → the run's person: email and names from the row; nothing else is asked for on the sign-up. */
 export function recordToIdentity(r: TestRecord, d: DataSettings, index: number): Identity {
+  return { ...generateIdentity(d, index), email: r.email.trim(), password: r.password || makePassword(d), firstName: r.firstName, lastName: r.lastName, middleName: '' };
+}
+
+export function oldRecordToIdentity(r: TestRecord, d: DataSettings, index: number): Identity {
   const [mm, dd, yyyy] = normDob(r.dob).split('/').map(Number);
   const prov = PROVINCES.find((p) => p.code === normProvince(r.province)) ?? PROVINCES[0];
   let job = { status: r.jobStatus, industry: r.jobIndustry, title: r.jobTitle };
@@ -325,7 +336,7 @@ type ColTarget = RecordField | 'status' | 'lastError' | 'dobMM' | 'dobDD' | 'dob
 function mapHeader(h: unknown): ColTarget {
   const n = norm(String(h ?? ''));
   if (!n) return null;
-  for (const c of COLUMNS) if (c.aliases.includes(n)) return c.key;
+  for (const c of [...COLUMNS, ...OLD_COLUMNS]) if (c.aliases.includes(n)) return c.key;
   if (STATUS_ALIASES.includes(n)) return 'status';
   if (ERROR_ALIASES.includes(n)) return 'lastError';
   if (DOB_PART_ALIASES.mm.includes(n)) return 'dobMM';
@@ -357,7 +368,7 @@ export async function importFile(filename: string, buf: Buffer): Promise<ImportR
   if (hIdx < 0) throw new Error(`Couldn't find a header row. The first row should have column names like: ${COLUMNS.map((c) => c.label).join(', ')}. Download the template to see the layout.`);
 
   const header = table[hIdx];
-  const labelOf = (k: string) => COLUMNS.find((c) => c.key === k)?.label ?? k;
+  const labelOf = (k: string) => [...COLUMNS, ...OLD_COLUMNS].find((c) => c.key === k)?.label ?? k;
   const mapped = targets.map((t, i) => (t ? { column: String(header[i]), field: labelOf(t) } : null)).filter((x): x is { column: string; field: string } => !!x);
   const ignored = header.map(String).filter((h, i) => h.trim() && !targets[i]);
 
@@ -398,18 +409,17 @@ export function exportCsv(d: Dataset) {
   return '﻿' + lines.join('\r\n'); // BOM so Excel opens UTF-8 correctly
 }
 
-/** Excel file with dropdowns for province / job fields. Also used (with no rows) as the import template. */
+/** Excel file of the rows (email, first name, last name, run status). Also used (with no rows) as the import template. */
 export async function exportXlsx(d: Pick<Dataset, 'name' | 'records'>): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = APP_NAME;
   const ws = wb.addWorksheet('Test data', { views: [{ state: 'frozen', ySplit: 1 }] });
-  const lists = wb.addWorksheet('Lists', { state: 'hidden' });
 
   ws.columns = EXPORT_COLS.map((c) => ({
     header: c.label,
     key: c.key,
-    width: { email: 32, password: 18, address1: 28, jobIndustry: 34, jobTitle: 34, lastError: 40 }[c.key] ?? 16,
-    style: { numFmt: '@' }, // keep DOB, phone and postal codes as text
+    width: { email: 32, firstName: 18, lastName: 18, lastError: 40 }[c.key] ?? 16,
+    style: { numFmt: '@' }, // as text
   }));
   const head = ws.getRow(1);
   head.font = { bold: true, color: { argb: 'FFFFFFFF' } };
@@ -418,31 +428,7 @@ export async function exportXlsx(d: Pick<Dataset, 'name' | 'records'>): Promise<
   COLUMNS.forEach((c, i) => {
     if (c.required) ws.getCell(1, i + 1).note = 'Required';
   });
-  ws.getCell(1, COLUMNS.findIndex((c) => c.key === 'jobStatus') + 1).note = 'Optional: leave blank to use the job combinations from the bot setup';
-
+  ws.getCell(1, 1).note = 'Use inboxes made on the Temp mail tab, so the verification code can be read';
   for (const r of d.records) ws.addRow(Object.fromEntries(EXPORT_COLS.map((c) => [c.key, (r as unknown as Record<string, unknown>)[c.key] ?? ''])));
-
-  // dropdown lists (hidden sheet) + data validation on the data rows
-  const listCols: [string, string[]][] = [
-    ['A', PROVINCES.map((p) => p.code)],
-    ['B', JOB_STATUSES],
-    ['C', JOB_INDUSTRIES],
-    ['D', JOB_TITLES],
-  ];
-  for (const [col, vals] of listCols) vals.forEach((v, i) => (lists.getCell(`${col}${i + 1}`).value = v));
-  const colLetter = (key: string) => ws.getColumn(key).letter;
-  const rangeFor = (col: string, n: number) => `Lists!$${col}$1:$${col}$${n}`;
-  const dv: [string, string, number][] = [
-    [colLetter('province'), 'A', PROVINCES.length],
-    [colLetter('jobStatus'), 'B', JOB_STATUSES.length],
-    [colLetter('jobIndustry'), 'C', JOB_INDUSTRIES.length],
-    [colLetter('jobTitle'), 'D', JOB_TITLES.length],
-  ];
-  const lastRow = Math.max(500, d.records.length + 300); // dropdowns also on empty rows below, for adding more
-  for (let row = 2; row <= lastRow; row++) {
-    for (const [letter, listCol, n] of dv) {
-      ws.getCell(`${letter}${row}`).dataValidation = { type: 'list', allowBlank: true, formulae: [rangeFor(listCol, n)], showErrorMessage: false };
-    }
-  }
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

@@ -188,9 +188,20 @@ export async function message(id: string, msgId: string) {
     text,
     html,
     attachments: (m.attachments ?? []).map((x: any) => ({ filename: x.filename, size: x.size, contentType: x.contentType })),
-    codes: findCodes(`${m.subject ?? ''}\n${text}`),
+    codes: [...new Set([codeFromHtml(html), ...findCodes(`${m.subject ?? ''}\n${text}`)].filter((c): c is string => !!c))].slice(0, 5),
     links: findLinks(text, html),
   };
+}
+
+/**
+ * The code in the mail's own "code" element, e.g. <p class="otp-code" …>RWKXF6</p> (letters and digits).
+ * null when the mail has no such element.
+ */
+export function codeFromHtml(html: string): string | null {
+  const m = /<([a-z0-9]+)[^>]*\bclass\s*=\s*["'][^"']*\b(?:otp-code|otp|verification-code|code)\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/i.exec(html);
+  if (!m) return null;
+  const text = m[2].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, '').trim();
+  return /^[A-Za-z0-9]{4,12}$/.test(text) ? text : null;
 }
 
 /** Likely verification codes: 4-8 digit numbers (not years / phone-number fragments when avoidable). */

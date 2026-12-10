@@ -94,6 +94,13 @@ export class Recorder {
     // a type-to-search dropdown reports its final text once it loses focus - already covered by the select step
     if (ev.kind === 'fill' && sameEl && last.action === 'select') return;
 
+    // a code typed into one box per digit: ONE "verification code" step on the first box
+    if (ev.kind === 'fill' && ev.field === 'otp' && last?.action === 'fill' && last.field === 'otp' && !sameEl && (ev.value ?? '').length <= 1) {
+      last.value = `${last.value ?? ''}${ev.value ?? ''}`;
+      s.lastT = ev.t;
+      this.emit('record', this.status());
+      return;
+    }
     if (ev.kind === 'fill' || ev.kind === 'select') {
       if (sameEl && last.action === ev.kind) {
         last.value = ev.value;
@@ -106,6 +113,7 @@ export class Recorder {
         if (field === 'jobIndustry' || field === 'jobTitle') step.when = { field: 'jobStatus', equals: 'Employed' };
         if (field === 'middleName' || field === 'address2') step.optional = true;
         if (field === 'dob') step.format = 'MM/DD/YYYY';
+        if (field === 'otp') step.format = '6';
         steps.push(step);
       }
     } else if (ev.kind === 'click') {

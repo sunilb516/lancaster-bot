@@ -67,146 +67,17 @@ function collection<T extends { id: string }>(name: string, seed: () => T[] = ()
   };
 }
 
-// "We found an account with that email." is a toast that shows for a second before the site jumps to log in
-const IDENTITY_FAIL_TEXT = "/we couldn['’`]?t verify you|we could not verify you|we found (another|an) account/i";
-const DEPOSIT_TEXT = '/choose a deposit|deposit now with no/i';
-const DEPOSIT_TITLE =
-  "xpath=//*[normalize-space(.)='Deposit' and not(*[normalize-space(.)='Deposit'])][not(ancestor-or-self::button or ancestor-or-self::a or ancestor-or-self::*[@role='button' or @role='link' or @role='tab' or @role='menuitem'])]";
-/** earlier default texts of rules: an unchanged one is moved to the current default */
-const OLD_RULE_DEFAULTS: Record<string, string[]> = {
-  'identity-not-verified': ["/we couldn['’`]?t verify you|we could not verify you|we found another account/i"],
-  'choose-deposit': ['/choose a deposit/i'],
-};
-/** default rules that were dropped: removed from a saved list as long as they were never changed */
-const RETIRED_RULES: Record<string, string> = {
-  // "Deposit now with no…" now means the run succeeded (see choose-deposit)
-  'deposit-now-continue': '/deposit now with no/i',
-};
+/** No built-in edge-case rules for now (add your own on the Edge-case rules screen). */
+export const defaultRules = (): Rule[] => [];
 
-export const defaultRules = (): Rule[] => [
-  {
-    // checked first: these mean the signup is over, whatever else the page says
-    id: 'identity-not-verified',
-    name: "We couldn't verify you / We found another account / an account with that email → fail the run",
-    enabled: true,
-    detect: { kind: 'text', value: IDENTITY_FAIL_TEXT },
-    checkAfter: 'submit',
-    action: 'fail',
-    regenerate: [],
-    maxRetries: 0,
-    timeoutMs: 2500,
-  },
-  {
-    id: 'service-unavailable',
-    name: 'Service unavailable → click again',
-    enabled: true,
-    detect: { kind: 'text', value: '/service (is )?(temporarily )?unavailable|please try again later/i' },
-    checkAfter: 'submit',
-    action: 'retry',
-    regenerate: [],
-    maxRetries: 4,
-    timeoutMs: 2500,
-    waitMs: 4000,
-  },
-  {
-    // after "Verify my identity": "We've got an issue on our end so we couldn't complete verification. Try again later."
-    id: 'verification-issue',
-    name: 'Issue on our end, couldn\'t complete verification → click again',
-    enabled: true,
-    detect: { kind: 'text', value: "/(we['’`]?ve|we have) got an issue on our end|couldn['’`]?t complete (the )?verification/i" },
-    checkAfter: 'submit',
-    action: 'retry',
-    regenerate: [],
-    maxRetries: 4,
-    timeoutMs: 2500,
-    waitMs: 4000,
-  },
-  {
-    // after "Service unavailable" the account often WAS created: the retry then says it already exists
-    id: 'account-created-login',
-    name: 'Account already created (after "Service unavailable") → log in, continue',
-    enabled: true,
-    detect: { kind: 'text', value: '/already (an |a )?account|account.{0,40}already (exists|registered)|already registered/i' },
-    checkAfter: 'submit',
-    action: 'login',
-    regenerate: [],
-    maxRetries: 1,
-    timeoutMs: 2500,
-    onlyAfter: 'service-unavailable',
-  },
-  {
-    id: 'email-exists',
-    name: 'Email already exists → new email, retry',
-    enabled: true,
-    detect: { kind: 'text', value: '/(e-?mail).{0,60}(already|exists|taken|in use|registered)|(already|exists|taken|in use|registered).{0,60}e-?mail/i' },
-    checkAfter: 'submit',
-    action: 'regenerate',
-    regenerate: ['email', 'confirmEmail'],
-    maxRetries: 3,
-    timeoutMs: 2500,
-  },
-  {
-    id: 'mobile-exists',
-    name: 'Mobile already in use → new number, retry',
-    enabled: false,
-    detect: { kind: 'text', value: '/(phone|mobile).{0,60}(already|exists|taken|in use|registered)/i' },
-    checkAfter: 'submit',
-    action: 'regenerate',
-    regenerate: ['mobile'],
-    maxRetries: 3,
-    timeoutMs: 2500,
-  },
-  {
-    // after "Verify my identity": an "Our Terms" page may come first
-    id: 'accept-terms',
-    name: 'Our Terms → tick the boxes, click Continue',
-    enabled: true,
-    detect: { kind: 'text', value: '/select and agree?e? to all.{0,40}terms/i' },
-    checkAfter: 'end',
-    action: 'acceptTerms',
-    regenerate: [],
-    maxRetries: 3,
-    timeoutMs: 90000,
-  },
-  {
-    // instead of the result: "Time for an information update" → job status / industry / title again
-    id: 'job-info-update',
-    name: 'Time for an information update → pick the job again, Continue, "This information is correct"',
-    enabled: true,
-    detect: { kind: 'text', value: '/time for an information/i' },
-    checkAfter: 'end',
-    action: 'jobInfo',
-    regenerate: [],
-    maxRetries: 2,
-    timeoutMs: 90000,
-  },
-  {
-    // the account exists once the site offers a deposit
-    id: 'choose-deposit',
-    name: 'Choose a deposit / Deposit now with no… → run succeeded',
-    enabled: true,
-    detect: { kind: 'text', value: DEPOSIT_TEXT },
-    checkAfter: 'end',
-    action: 'success',
-    regenerate: [],
-    maxRetries: 0,
-    timeoutMs: 90000,
-  },
-  {
-    // a pop-up titled "Deposit" (its title only - not a "Deposit" button or link somewhere on the page)
-    id: 'deposit-popup',
-    name: '"Deposit" pop-up → run succeeded',
-    enabled: true,
-    detect: { kind: 'selector', value: DEPOSIT_TITLE },
-    checkAfter: 'end',
-    action: 'success',
-    regenerate: [],
-    maxRetries: 0,
-    timeoutMs: 90000,
-  },
-];
+/** the built-in rules of the earlier sign-up form: removed from saved rule lists */
+const OLD_DEFAULT_RULE_IDS = new Set([
+  'identity-not-verified', 'service-unavailable', 'verification-issue', 'account-created-login', 'email-exists',
+  'mobile-exists', 'accept-terms', 'job-info-update', 'choose-deposit', 'deposit-popup', 'deposit-now-continue',
+]);
 
 export const defaultDataSettings = (): DataSettings => ({
+  emailSource: 'tempmail',
   emailDomain: 'example.com',
   emailPattern: '{first}.{last}.{rand}',
   passwordMode: 'random',
@@ -232,26 +103,9 @@ migrateRules();
  * default rules get the newer default text, and dropped default rules are removed. Also run after an import.
  */
 export function migrateRules() {
-  let have = rules.all();
-  const defs = defaultRules();
-  const retired = have.filter((r) => RETIRED_RULES[r.id] !== undefined && r.detect?.value === RETIRED_RULES[r.id]);
-  if (retired.length) {
-    have = have.filter((r) => !retired.includes(r));
-    rules.saveAll(have);
-  }
-  // a default rule whose text you never changed gets the newer default text (and name)
-  const stale = have.filter((r) => OLD_RULE_DEFAULTS[r.id]?.includes(r.detect?.value));
-  if (stale.length) {
-    have = have.map((r) => {
-      const d = stale.includes(r) && defs.find((x) => x.id === r.id);
-      return d ? { ...r, name: d.name, detect: d.detect } : r;
-    });
-    rules.saveAll(have);
-  }
-  if (defs.some((d) => !have.some((r) => r.id === d.id))) {
-    const merged = defs.map((d) => have.find((r) => r.id === d.id) ?? d);
-    rules.saveAll([...merged, ...have.filter((r) => !defs.some((d) => d.id === r.id))]);
-  }
+  const have = rules.all();
+  const keep = have.filter((r) => !OLD_DEFAULT_RULE_IDS.has(r.id));
+  if (keep.length !== have.length) rules.saveAll(keep);
 }
 export const configs = collection<RunConfig>('configs');
 export const variants = collection<VariantDef>('variants');

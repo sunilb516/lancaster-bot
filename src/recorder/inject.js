@@ -111,7 +111,7 @@
     let box = el.parentElement;
     for (let i = 0; box && i < 3; i++, box = box.parentElement) {
       const caps = Array.from(box.querySelectorAll('label, legend, [class*="label" i]')).filter(
-        (c) => !c.contains(el) && clean(c.innerText).length > 0 && c.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
+        (c) => !c.contains(el) && c.getClientRects().length > 0 && clean(c.innerText).length > 0 && c.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING,
       );
       if (caps.length) return clean(caps[caps.length - 1].innerText);
     }
@@ -120,12 +120,21 @@
 
   const hasRealLabel = (el) => !!((el.labels && el.labels[0]) || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
 
+  // the field's own name / id / label / placeholder decide first; a caption near it only when those say nothing
   function guessField(el) {
+    const own = [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('aria-label'), el.getAttribute('label'), el.getAttribute('placeholder'), labelOf(el)];
+    const first = guessFrom(el, own.filter(Boolean).join(' ').toLowerCase());
+    if (first !== 'none' || hasRealLabel(el)) return first;
+    return guessFrom(el, [...own, nearbyCaption(el)].filter(Boolean).join(' ').toLowerCase());
+  }
+
+  function guessFrom(el, h) {
     const type = (el.type || '').toLowerCase();
-    const h = [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('aria-label'), el.getAttribute('label'), el.getAttribute('placeholder'), labelOf(el), hasRealLabel(el) ? '' : nearbyCaption(el)]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
+    // verification code: one box (autocomplete="one-time-code", "Code", "OTP"…) or one box per digit
+    if (type !== 'email' && type !== 'password') {
+      const oneDigit = el.maxLength === 1 && /^(text|tel|number|)$/.test(type);
+      if (/one-time-code/.test(h) || /\botp\b|one.?time|verification|security.?code|\bcode\b|\bdigit/.test(h) || oneDigit) return 'otp';
+    }
     if (type === 'password' || /password|passcode/.test(h)) return /confirm|repeat|re-?enter|again|verify/.test(h) ? 'confirmPassword' : 'password';
     if (type === 'email' || /e-?mail/.test(h)) return /confirm|repeat|re-?enter|again|verify/.test(h) ? 'confirmEmail' : 'email';
     if (/signature|e-?sign/.test(h)) return 'eSignature'; // before the name checks ("Signature (full name)")

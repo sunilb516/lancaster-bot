@@ -272,6 +272,8 @@ export function valueFor(step: Step, id: Identity, inputType?: string): { text: 
       return one(id.jobIndustry);
     case 'jobTitle':
       return one(id.jobTitle);
+    case 'otp':
+      return one(id.otp ?? ''); // read from the email while the run goes
   }
   return one(step.value ?? '');
 }

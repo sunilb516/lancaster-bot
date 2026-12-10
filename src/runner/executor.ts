@@ -570,6 +570,55 @@ export interface ExecContext {
   /** type key-by-key with this per-key delay range (human pacing); undefined = instant fill */
   typing?: { min: number; max: number };
   signal?: StepSignal;
+  /** the verification code sent to this run's email (waits for the mail to arrive) */
+  otp?: (signal?: StepSignal) => Promise<string>;
+}
+
+/**
+ * Types a verification code. Codes are often split into one box per digit (6 boxes that jump to the next one
+ * as you type): the code is typed from the first box, and boxes that didn't get their digit are filled one by one.
+ */
+async function fillOtp(ctx: ExecContext, loc: Locator, code: string) {
+  const handle = await loc.elementHandle();
+  const frame = (await handle?.ownerFrame()) ?? ctx.page.mainFrame();
+  const n = await loc.evaluate((el: HTMLElement) => {
+    document.querySelectorAll('[data-lh-otp]').forEach((x) => x.removeAttribute('data-lh-otp'));
+    // (no named helper functions in here: the bundler would wrap them in a helper the page doesn't have)
+    if (!(el instanceof HTMLInputElement && el.maxLength === 1)) return 0;
+    // the smallest container around this box that holds several one-digit boxes
+    let box = el.parentElement;
+    while (box && box !== document.body) {
+      const inputs = Array.from(box.querySelectorAll('input')).filter((x) => x.maxLength === 1);
+      if (inputs.length >= 4) {
+        inputs.forEach((x, k) => x.setAttribute('data-lh-otp', String(k)));
+        return inputs.length;
+      }
+      box = box.parentElement;
+    }
+    return 0;
+  });
+  if (n < 2) {
+    // one box for the whole code
+    await loc.click().catch(() => {});
+    await loc.fill('');
+    if (ctx.typing) await typeKeys(ctx, loc, code);
+    else await loc.pressSequentially(code, { delay: 40 });
+    return;
+  }
+  const boxes = frame.locator('[data-lh-otp]');
+  await boxes.nth(0).click().catch(() => {});
+  for (const ch of code) {
+    await ctx.page.keyboard.type(ch);
+    await sleep(ctx.typing ? ctx.typing.min + Math.random() * Math.max(0, ctx.typing.max - ctx.typing.min) + 40 : 60);
+  }
+  // boxes that don't jump to the next one by themselves: fill each digit into its own box
+  for (let k = 0; k < Math.min(n, code.length); k++) {
+    const b = boxes.nth(k);
+    if ((await b.inputValue().catch(() => '')) !== code[k]) {
+      await b.click().catch(() => {});
+      await b.fill(code[k]);
+    }
+  }
 }
 
 export function resolveUrl(stepUrl: string | undefined, siteUrl: string) {
@@ -759,6 +808,13 @@ export async function executeStep(ctx: ExecContext, step: Step): Promise<string 
           combo: el.getAttribute('role') === 'combobox' || hasPopup || el.hasAttribute('aria-autocomplete') || el.hasAttribute('aria-expanded') || !!el.closest('[role="combobox"]'),
         };
       });
+      if (step.field === 'otp') {
+        if (!ctx.otp) throw new Error('No verification code: this run has no inbox to read it from');
+        const code = await ctx.otp(ctx.signal);
+        identity.otp = code;
+        await fillOtp(ctx, loc, code);
+        return code;
+      }
       const v = valueFor(step, identity, info.type);
 
       if (info.tag === 'select') return selectNative(loc, v.candidates, timeoutMs);

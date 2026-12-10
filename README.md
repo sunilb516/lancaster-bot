@@ -33,47 +33,32 @@ Data is saved as JSON in `./data` (sites, flows, rules, bot setups, run results,
 
 **Take the tour** (bottom of the sidebar) walks through every screen. It starts by itself the first time the app opens.
 
-1. **Sites**: add the staging site with the URL of the page where signup starts.
-2. **Flows → Record**: a browser opens. Do the signup once by hand, including the final submit, then press **Stop & save**.
-   The recorder guesses each field's type (email, password, DOB parts, mobile, province, job status…).
+The sign-up has four screens:
+**Email** → *Continue* → **Check your email** (6-digit code, one box per digit) → *Continue* → **What are you looking for?**
+(always **Find a pet**) → *Continue* → **Account details** (first + last name) → **Create my account**.
+
+1. **Sites**: add the staging site with the URL of the page where sign-up starts.
+2. **Flows → Record**: a browser opens. Do the sign-up once by hand up to and including **Create my account**, then press **Stop & save**.
+   Use an inbox from the **Temp mail** tab as the email, so you can read the code there while recording.
+   The recorder detects **Email**, the **Verification code** (the 6 boxes become one step), **First name** and **Last name**;
+   the *Continue* clicks and the **Find a pet** click are recorded as plain clicks, and **Create my account** is marked **Submit**.
 3. **Flows → edit**: check the mapping table:
-   - **Field type**: where each value comes from (email, password, first/middle/last name, DOB, mobile, address, city, province, postal code, job status/industry/title, static value, or the recorded value).
-   - **Value / format**: DOB `MM/DD/YYYY` (or `MM` / `DD` / `YYYY` for split fields), mobile mask `###-###-####`, postal `A1A 1A1` / `A1A1A1`, province `name` / `code`.
-   - **Only if**: e.g. job industry / title only run when *Job status = Employed* (set automatically).
-   - **Submit**: the final "create account" click. **Dry run** stops right before it.
-   - **Rules**: check the edge-case rules after this step (e.g. a *Next* button on a multi-page form).
-   - **Optional**: missing element doesn't fail the run (middle name, address 2).
-   - **Type slowly**: types key by key, for masked inputs.
-   - The coverage chips at the top show which of your fields are not mapped yet.
-4. **▶ Dry run**: visible browser, highlights and fills every field with generated data, and does **not** submit.
-5. **Edge-case rules**: e.g. *email already exists → generate a new email, re-fill it, click submit again* (up to N retries).
+   - **Field type**: Email, Verification code (from the email), First name, Last name, a static value, or the recorded value / plain click.
+   - **Value / format**: for the verification code, how many digits it has (default 6).
+   - **Submit**: the final "Create my account" click. **Dry run** stops right before it.
+   - **Rules**: check the edge-case rules after this step. **Optional**: a missing element doesn't fail the run. **Type slowly**: key by key.
+   - The coverage chips at the top show which of the four fields are not mapped yet.
+4. **▶ Dry run**: visible browser; enters the email, waits for the code to arrive in the run's Temp mail inbox and types it, picks
+   **Find a pet**, fills first and last name, and stops before **Create my account**.
+5. **Edge-case rules**: none are built in. Add your own, e.g. *email already exists → new email, re-fill it, click again*.
    Detect by visible text (plain or `/regex/i`) or by a CSS selector.
-   **Result page** (after the last step of a real run, the bot keeps watching the page for up to 90 s):
-   - *We couldn't verify you* / *We found another account* / *We found an account with that email.*: the run fails right away and the
-     batch moves on to the next run. It never pauses for you. "Fail the run" texts are watched during the whole run, so a toast that only
-     shows for a second is caught too.
-   - *Select and agree to all Terms*: ticks the "agree to all" box (then any box still unticked), clicks **Continue**, then keeps waiting.
-   - *Time for an information update*: picks the run's job status again (plus industry and title when they show up), clicks
-     **Continue**, then **This information is correct**, then keeps waiting.
-   - *Deposit now with no…*: clicks **Continue**, then keeps waiting.
-   - *We've got an issue on our end… couldn't complete verification*: clicks **Verify my identity** again.
-   - *Choose a deposit*: the run is successful. While this rule is on, a run only goes green once that page shows up.
-     Turn it off on the Edge-case rules screen for sites that don't have that page.
-6. **Test data** (optional): enter the accounts yourself, one row per run: email, password, first/middle/last name,
-   DOB (MM/DD/YYYY), mobile, address, city, province, postal code, and optionally job status/industry/title.
-   - 🎲 suggests a strong password or a mobile number (area code from the row's province), per row or for all empty rows.
-   - Mistakes are marked red while you type (bad date, 10-digit phone, postal code vs province, duplicate email…); rows with errors are skipped by runs.
-   - **Import Excel / CSV**: columns are matched by name (e.g. "E-mail", "Date of Birth", "Phone" all work); Excel dates, phone numbers
-     stored as numbers and hyperlinked emails are handled. Use **⬇ Excel template** for a ready-made sheet with dropdowns.
-   - **Export Excel / CSV** includes each row's run status (unused / used / failed) and last error.
-   - In **Bot setup → Account data**, choose **Use my test data**. Each run takes the next unused row, then marks it used or failed.
-     If a rule fires on your own data (e.g. email already exists) the row is marked failed with the reason; it is never changed silently.
-7. **Bot setup**: choose site + flow, number of runs, how many in parallel, headless or not, a success check
-   (e.g. URL contains `/welcome`), the email domain/pattern, password, age range, provinces, and the
-   **job status / industry / title combinations** to use (random from the ticked options, or cycle through all of them).
-   **Preview test data** shows sample identities.
-8. **Runs**: live progress and log, per-run step log, screenshot of the final page, and **CSV export**
-   (email, password and all generated data, so the test accounts can be found and cleaned up later).
+6. **Test data** (optional): one row per run with **email**, **first name** and **last name**. The email must be a Temp mail inbox
+   (its code is read from there): **Add Temp mail inboxes** adds a row with random names for every inbox on the Temp mail tab.
+   Import Excel / CSV (columns matched by name), export with each row's run status. In **Bot setup → Account data** choose **Use my test data**.
+7. **Bot setup**: choose site + flow, number of runs, how many in parallel, headless or not, a success check, and where the data comes from.
+   **Generate automatically** gives every run a **new Temp mail inbox** and random first and last names.
+8. **Runs**: live progress and log, per-run step log (with the code that was typed), screenshot of the final page, and **CSV / Excel export**
+   (email, verification code, first and last name).
 
 ## Temp mail (test tab)
 

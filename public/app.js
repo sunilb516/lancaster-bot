@@ -375,7 +375,7 @@ function renderRecIndicator() {
 // ======================= boot / render =======================
 async function boot() {
   S.catalog = await api('GET', '/api/catalog');
-  S.FT = Object.fromEntries(S.catalog.fieldTypes.map((f) => [f.value, f]));
+  S.FT = Object.fromEntries([...(S.catalog.legacyFieldTypes || []), ...S.catalog.fieldTypes].map((f) => [f.value, f]));
   applyVariant();
   await Promise.all([loadSites(), loadFlows(), loadConfigs(), loadRules(), loadRuns(), loadProxy(), loadDatasets(), loadVariants(), loadTempMail()]);
   S.dsColumns = await api('GET', '/api/datasets/columns');
@@ -758,8 +758,9 @@ function viewSites() {
 }
 
 // ======================= FLOWS =======================
-const REQUIRED_FIELDS = ['email', 'password', 'firstName', 'lastName', 'dob', 'mobile', 'address1', 'city', 'province', 'postalCode', 'jobStatus', 'jobIndustry', 'jobTitle'];
-const OPTIONAL_FIELDS = ['middleName', 'address2'];
+// the sign-up: email → verification code → "What are you looking for?" (clicks) → first + last name → Create my account
+const REQUIRED_FIELDS = ['email', 'otp', 'firstName', 'lastName'];
+const OPTIONAL_FIELDS = [];
 
 function viewFlows() {
   const locked = LOCKED();
@@ -863,36 +864,39 @@ const loadManualValues = () => {
   }
 };
 
-function manualFormHtml(v, errs) {
-  const cat = S.catalog;
-  const employed = (v.jobStatus || '') === 'Employed';
+function manualFormHtml(v, errs, inboxes = []) {
   const wrap = (k, label, input, cls = '') =>
     `<label class="${cls} ${errs[k] ? 'bad' : ''}">${esc(label)}${input}${errs[k] ? `<span class="mv-err">${esc(errs[k])}</span>` : ''}</label>`;
   const txt = (k, label, extra = '', cls = '') => wrap(k, label, `<input data-mv="${k}" value="${esc(v[k] ?? '')}" ${extra}>`, cls);
   const sel = (k, label, list, blank) =>
     wrap(k, label, `<select data-mv="${k}"><option value="">${esc(blank)}</option>${list.map(([val, l]) => `<option value="${esc(val)}" ${String(v[k] ?? '') === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`);
-  return `<span>Typed into the form exactly as entered. Saved on this PC for your next test. Job fields left blank are picked automatically.</span>
+  const cur = String(v.email ?? '').trim().toLowerCase();
+  const known = inboxes.some((a) => a.address.toLowerCase() === cur);
+  const picker = `<label class="wide">Pick a Temp mail inbox
+      <select data-mv-inbox>
+        <option value="">${inboxes.length ? (known ? '' : '- choose an inbox -') : '- no inboxes yet -'}</option>
+        ${inboxes.map((a) => `<option value="${esc(a.address)}" ${a.address.toLowerCase() === cur ? 'selected' : ''}>${esc(a.address)}${a.count ? ` (${a.count} mail${a.count === 1 ? '' : 's'})` : ''}</option>`).join('')}
+        <option value="__new">+ Make a new inbox</option>
+      </select></label>`;
+  const warn = cur && !known ? `<span class="mv-err">This address is not one of your Temp mail inboxes, so the verification code can't be read for it.</span>` : '';
+  return `<span>Typed into the form exactly as entered. Saved on this PC for your next test. The verification code is read from the email's Temp mail inbox (the code in the mail's <code>otp-code</code> box).</span>
     <div class="mv-grid">
-      ${txt('email', 'Email', 'type="email" autocomplete="off"', 'wide')}
-      ${txt('password', 'Password', 'autocomplete="off"')}
-      ${txt('firstName', 'First name')}${txt('middleName', 'Middle name (optional)')}${txt('lastName', 'Last name')}
-      ${txt('dob', 'Date of birth (MM/DD/YYYY)', 'placeholder="MM/DD/YYYY"')}${txt('mobile', 'Mobile (10 digits)', 'inputmode="numeric"')}
-      ${sel('province', 'Province', cat.provinces.map((p) => [p.code, p.name]), 'Choose…')}
-      ${txt('address1', 'Address line 1', '', 'wide')}${txt('address2', 'Address line 2 (optional)')}
-      ${txt('city', 'City')}${txt('postalCode', 'Postal code', 'placeholder="A1A 1A1"')}
-      ${sel('jobStatus', 'Job status', cat.jobStatuses.map((s) => [s, s]), 'Pick automatically')}
-      ${employed ? sel('jobIndustry', 'Job industry', cat.jobIndustries.map((s) => [s, s]), 'Pick automatically') : ''}
-      ${employed ? sel('jobTitle', 'Job title', cat.jobTitles.map((s) => [s, s]), 'Pick automatically') : ''}
+      ${picker}
+      ${txt('email', 'Email', 'type="email" autocomplete="off"', 'wide')}${warn ? `<div class="wide">${warn}</div>` : ''}
+      ${txt('firstName', 'First name')}${txt('lastName', 'Last name')}
     </div>
-    <div class="mv-bar"><button type="button" class="btn ghost small" data-mv-random>${icon('refresh', 13)}Random values</button><span class="faint small">Fills every field with a new random person you can then edit.</span></div>`;
+    <div class="mv-bar"><button type="button" class="btn ghost small" data-mv-random>${icon('refresh', 13)}Random names</button><span class="faint small">New random first and last name (the email stays).</span></div>`;
 }
 
 /** Show the form; resolves with the checked values (also saved), or null when cancelled. */
 async function manualValuesForm(start, { confirmText, validateOnly = false }) {
   let v = start || (await api('GET', '/api/sample-record'));
   let errs = {};
+  let inboxes = await api('GET', '/api/tempmail').catch(() => []);
+  // a fresh form (no saved values): start with the newest inbox instead of a made-up address
+  if (!start && inboxes.length) v.email = inboxes[0].address;
   for (;;) {
-    const p = dialog({ title: 'Values for this test run', body: manualFormHtml(v, errs), confirmText });
+    const p = dialog({ title: 'Values for this test run', body: manualFormHtml(v, errs, inboxes), confirmText });
     const root = $('#modal');
     root.querySelector('.dialog')?.classList.add('wide');
     const read = () => {
@@ -902,27 +906,52 @@ async function manualValuesForm(start, { confirmText, validateOnly = false }) {
     };
     // listeners live on the dialog itself, so they survive redrawing the form
     const dlg = root.querySelector('.dialog');
-    const redraw = () => ($('.dlg-body', root).innerHTML = manualFormHtml(v, errs));
+    const redraw = () => ($('.dlg-body', root).innerHTML = manualFormHtml(v, errs, inboxes));
     dlg.addEventListener('click', (e) => {
       if (!e.target.closest('[data-mv-random]')) return;
       api('GET', '/api/sample-record')
         .then((s) => {
-          v = s;
+          v = { ...read(), firstName: s.firstName, lastName: s.lastName };
           errs = {};
           redraw();
         })
         .catch((err) => toast(err.message, true));
     });
-    // job industry / title only apply to "Employed": redraw the form when the status changes
+    // picking an inbox fills the email; "+ Make a new inbox" creates one on Temp mail first
     dlg.addEventListener('change', (e) => {
-      if (e.target.dataset?.mv !== 'jobStatus') return;
-      v = read();
-      redraw();
+      if (e.target.dataset?.mv === 'email') {
+        v = read();
+        redraw();
+        return;
+      }
+      if (!e.target.matches('[data-mv-inbox]')) return;
+      const pick = e.target.value;
+      if (pick !== '__new') {
+        if (pick) {
+          v = { ...read(), email: pick };
+          errs = {};
+          redraw();
+        }
+        return;
+      }
+      e.target.disabled = true;
+      api('POST', '/api/tempmail', { count: 1 })
+        .then(({ made }) => {
+          inboxes = [...made, ...inboxes];
+          loadTempMail().catch(() => {});
+          v = { ...read(), email: made[0].address };
+          errs = {};
+          redraw();
+          toast('New inbox ' + made[0].address);
+        })
+        .catch((err) => {
+          toast(err.message, true);
+          redraw();
+        });
     });
     const ok = await p;
     v = read(); // still in the page for a moment after the dialog closes
     if (!ok) return null;
-    if (v.jobStatus !== 'Employed') Object.assign(v, { jobIndustry: '', jobTitle: '' });
     const { errors } = await api('POST', '/api/records/validate', v);
     if (!Object.keys(errors).length) {
       localStorage.setItem(MANUAL_KEY, JSON.stringify(v));
@@ -992,11 +1021,8 @@ function flowEditor() {
           ${locked ? '' : btn('addStep', 'Add step', { cls: 'small', ic: 'plus' })}
         </div>
         <details class="disclosure" style="margin-bottom:12px"><summary>${icon('chevR', 14)}How flags work</summary>
-          <div class="disclosure-body note">${icon('info', 16)}<span><b>Submit</b> marks the final “create account” click - a dry run stops right before it. <b>Rules</b> checks the edge-case rules (e.g. “email already exists”) after the step, useful on a <i>Next</i> button. <b>Optional</b> lets the run continue if the element is missing. <b>Type slowly</b> types key by key for masked inputs. Industry and title steps only run when job status is <i>Employed</i>.</span></div>
+          <div class="disclosure-body note">${icon('info', 16)}<span><b>Submit</b> marks the final “create account” click - a dry run stops right before it. <b>Rules</b> checks the edge-case rules (e.g. “email already exists”) after the step, useful on a <i>Next</i> button. <b>Optional</b> lets the run continue if the element is missing. <b>Type slowly</b> types key by key for masked inputs. The <b>Verification code</b> step waits for the code mailed to the run's Temp mail inbox and types it into the code boxes.</span></div>
         </details>
-        <datalist id="dl-jobStatus">${S.catalog.jobStatuses.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
-        <datalist id="dl-province">${S.catalog.provinces.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
-        <datalist id="dl-jobIndustry">${S.catalog.jobIndustries.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
         ${
           f.steps.length
             ? `<fieldset class="steps-lock" ${locked ? 'disabled' : ''}><div class="tablewrap"><table class="steps">
@@ -1027,7 +1053,7 @@ function stepRow(s, i) {
       ${s.action === 'press' ? `<div class="cell-hint">Key <input class="w-sm" data-k="key" value="${esc(s.key || 'Enter')}"></div>` : ''}`;
 
   const fieldCell = ['click', 'fill', 'select'].includes(s.action)
-    ? `<select data-k="field">${S.catalog.fieldTypes.map((f) => `<option value="${f.value}" ${f.value === s.field ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}</select>
+    ? `<select data-k="field">${[...S.catalog.fieldTypes, ...(S.catalog.fieldTypes.some((f) => f.value === s.field) || !S.FT[s.field] ? [] : [S.FT[s.field]])].map((f) => `<option value="${f.value}" ${f.value === s.field ? 'selected' : ''}>${esc(f.label)}</option>`).join('')}</select>
        ${s.value && !['none', 'static'].includes(s.field) ? `<div class="cell-hint">Recorded: ${esc(isSecret(s) ? '••••' : s.value)}</div>` : ''}`
     : '<span class="faint">-</span>';
 
@@ -1039,7 +1065,7 @@ function stepRow(s, i) {
   else valueCell = '<span class="muted small">From test data</span>';
 
   const w = s.when || {};
-  const whenCell = `<select data-k="whenField"><option value="">Always</option>${['jobStatus', 'jobIndustry', 'province']
+  const whenCell = `<select data-k="whenField"><option value="">Always</option>${[w.field].filter(Boolean)
     .map((f) => `<option value="${f}" ${w.field === f ? 'selected' : ''}>${esc(S.FT[f].label)} =</option>`)
     .join('')}</select>${w.field ? `<input class="w-sm" style="margin-top:5px;display:block" data-k="whenEquals" list="dl-${w.field}" value="${esc(w.equals || '')}">` : ''}`;
 
@@ -1137,7 +1163,7 @@ async function saveFlow() {
 }
 
 // ======================= RULES =======================
-const REGEN_FIELDS = ['email', 'confirmEmail', 'mobile', 'password', 'confirmPassword', 'firstName', 'lastName', 'dob', 'address1', 'jobStatus'];
+const REGEN_FIELDS = ['email', 'firstName', 'lastName'];
 
 function viewRules() {
   const body = `<p class="section-desc" style="margin-bottom:18px">After any step flagged <b>Submit</b> or <b>Rules</b>, the bot looks for these on the page. For example, when “email already exists” appears it generates a new email, re-fills every email field and clicks the same button again.
@@ -1225,8 +1251,9 @@ function newConfig() {
     network: 'direct',
     success: { kind: 'none', value: '', timeoutMs: 15000 },
     data: clone(S.catalog.defaultData),
-    // by default runs use your test data: the first set that has unused rows, one run per unused row
-    dataSource: 'dataset',
+    // by default every run gets a new Temp mail inbox (its verification code can be read) and random names;
+    // "Use my test data" picks the first set that has unused rows
+    dataSource: 'generated',
     datasetId: (S.datasets.find((d) => d.summary.new > 0) ?? S.datasets[0])?.id ?? '',
     datasetPick: 'new',
     pacing: defaultPacing(),
@@ -1372,7 +1399,7 @@ function configForm() {
           <div class="grid2">${inp('pacing.typeMinMs', 'Between keystrokes - min (ms)', 'number', 'min="0" step="10"')}${inp('pacing.typeMaxMs', 'max (ms)', 'number', 'min="0" step="10"')}</div>
           <div class="grid2" title="After a click on Next / Continue / Create account (or any step flagged Rules or Submit), once the page has finished loading">${inp('pacing.afterClickMinMs', 'After Next / Continue / Submit - min (ms)', 'number', 'min="0" step="100"')}${inp('pacing.afterClickMaxMs', 'max (ms)', 'number', 'min="0" step="100"')}</div>
         </div>`)}
-      ${setting('Account data', 'Where email, name, DOB, address and the other details come from.', `<div class="grid3">
+      ${setting('Account data', 'Where the email and the first and last name come from.', `<div class="grid3">
         ${sel('dataSource', 'Source', [['generated', 'Generate automatically'], ['dataset', 'Use my test data']])}
         ${
           c.dataSource === 'dataset'
@@ -1382,7 +1409,6 @@ function configForm() {
         }
       </div>
       ${c.dataSource === 'dataset' ? datasetInfo(c) : generatedDataFields(c, d, cat)}`)}
-      ${c.dataSource === 'dataset' ? '' : jobFieldsets(c, d, cat, employed)}
       ${S.preview ? previewTable() : ''}
     </div>`;
 }
@@ -1394,19 +1420,18 @@ function datasetInfo(c) {
 }
 
 function generatedDataFields(c, d, cat) {
-  return `<div class="grid4">
-      ${inp('data.emailDomain', 'Email domain', 'text', 'placeholder="example.com"')}
-      ${inp('data.emailPattern', 'Email pattern', 'text', 'title="Tokens: {first} {last} {f} {l} {rand} {n} {yyyy}"')}
-      ${sel('data.passwordMode', 'Password', [['random', 'Random per run'], ['fixed', 'Same for all']])}
-      ${d.passwordMode === 'fixed' ? inp('data.password', 'Fixed password') : inp('data.passwordLength', 'Password length', 'number', 'min="8" max="64"')}
-      ${inp('data.minAge', 'Min age', 'number')}
-      ${inp('data.maxAge', 'Max age', 'number')}
-      ${inp('data.middleNameChance', 'Middle name filled (%)', 'number', 'min="0" max="100"')}
-      ${inp('data.address2Chance', 'Address line 2 filled (%)', 'number', 'min="0" max="100"')}
+  const src = d.emailSource || 'tempmail';
+  return `<div class="grid3">
+      ${sel('data.emailSource', 'Email', [['tempmail', 'New Temp mail inbox per run'], ['pattern', 'Made-up address (pattern @ domain)']])}
+      ${src === 'pattern' ? inp('data.emailDomain', 'Email domain', 'text', 'placeholder="example.com"') : ''}
+      ${src === 'pattern' ? inp('data.emailPattern', 'Email pattern', 'text', 'title="Tokens: {first} {last} {f} {l} {rand} {n}"') : ''}
     </div>
-    <p class="muted small">Email tokens: <code>{first}</code> <code>{last}</code> <code>{f}</code> <code>{l}</code> <code>{rand}</code> <code>{n}</code> <code>{yyyy}</code> - e.g. <code>{first}.{last}.{rand}</code> → jane.doe.k3x9q@${esc(d.emailDomain || 'example.com')}</p>
-    ${inp('data.mobileMatchProvince', 'Mobile area code matches the province', 'checkbox')}
-    <div><div class="cl-title"><span>Provinces</span></div>${checklist('data.provinces', cat.provinces.map((p) => ({ value: p.code, label: `${p.name} (${p.code})` })), { height: 170, cols: 2 })}</div>`;
+    ${
+      src === 'tempmail'
+        ? `<p class="muted small">Each run gets a fresh inbox from mail.tm (also listed on the <b>Temp mail</b> tab). The verification code step reads the code from it. First and last names are random.</p>`
+        : `<p class="muted small">Made-up addresses can't receive the verification code, so the code step will fail. Use this only for flows without a code step. Tokens: <code>{first}</code> <code>{last}</code> <code>{f}</code> <code>{l}</code> <code>{rand}</code> <code>{n}</code>, e.g. <code>{first}.{last}.{rand}</code> → jane.doe.k3x9q@${esc(d.emailDomain || 'example.com')}</p>`
+    }
+    <div>${btn('previewData', S.preview ? 'Regenerate sample' : 'Preview sample data', { cls: 'small', ic: 'refresh' })}</div>`;
 }
 
 function jobFieldsets(c, d, cat, employed) {
@@ -1430,13 +1455,10 @@ function previewTable() {
   return setting(
     'Sample data',
     'What generated accounts will look like with these settings.',
-    `<div class="tablewrap"><table class="runs"><thead><tr><th>Email</th><th>Password</th><th>Name</th><th>DOB</th><th>Mobile</th><th>Address</th><th>Job</th></tr></thead><tbody>
+    `<div class="tablewrap"><table class="runs"><thead><tr><th>Email</th><th>First name</th><th>Last name</th></tr></thead><tbody>
     ${p.identities
       .map(
-        (i) => `<tr><td>${esc(i.email)}</td><td class="mono">${esc(i.password)}</td><td>${esc([i.firstName, i.middleName, i.lastName].filter(Boolean).join(' '))}</td>
-      <td class="num-tab">${pad2(i.dob.mm)}/${pad2(i.dob.dd)}/${i.dob.yyyy}</td><td class="num-tab">${esc(i.mobile)}</td>
-      <td>${esc(i.address1)}${i.address2 ? `, ${esc(i.address2)}` : ''}<div class="cell-sub">${esc(i.city)}, ${esc(i.province.code)} ${esc(i.postalCode)}</div></td>
-      <td>${esc(i.jobStatus)}${i.jobTitle ? `<div class="cell-sub">${esc(i.jobIndustry)} · ${esc(i.jobTitle)}</div>` : ''}</td></tr>`,
+        (i) => `<tr><td>${(S.config?.data?.emailSource || 'tempmail') === 'tempmail' ? '<span class="muted">new Temp mail inbox</span>' : esc(i.email)}</td><td>${esc(i.firstName)}</td><td>${esc(i.lastName)}</td></tr>`,
       )
       .join('')}
     </tbody></table></div>`,
@@ -1461,7 +1483,7 @@ function onCfgEdit(el) {
     }
     // another set / row choice / switch to test data → one run per ready row (you can lower it)
     if (['dataSource', 'datasetId', 'datasetPick'].includes(path)) fitRunCount(c, true);
-    if (['siteId', 'flowId', 'success.kind', 'data.passwordMode', 'network', 'dataSource', 'datasetId', 'datasetPick'].includes(path) && el.tagName === 'SELECT') {
+    if (['siteId', 'flowId', 'success.kind', 'data.passwordMode', 'data.emailSource', 'network', 'dataSource', 'datasetId', 'datasetPick'].includes(path) && el.tagName === 'SELECT') {
       S.configDirty = true;
       return render();
     }
@@ -1602,7 +1624,7 @@ function batchView(b) {
         <div class="stat"><div class="stat-label">${running ? 'In progress' : 'Stopped / skipped'}</div><div class="stat-value">${running ? inflight : counts.stopped || 0}</div></div>
       </div>
       <div style="margin:12px 0 22px">${bar([{ n: ok, cls: 'b-ok' }, { n: failed, cls: 'b-bad' }, { n: counts.running || 0, cls: 'b-run' }, { n: (counts.pending || 0) + (counts.stopped || 0), cls: '' }])}</div>
-      <div class="tablewrap"><table class="runs"><thead><tr><th class="num">#</th><th>Status</th><th>Account</th><th>Password</th><th>DOB</th><th>Mobile</th><th>Job</th><th>Browser profile</th><th>Problem</th><th></th></tr></thead><tbody>
+      <div class="tablewrap"><table class="runs"><thead><tr><th class="num">#</th><th>Status</th><th>Account</th><th>Code</th><th>Browser profile</th><th>Problem</th><th></th></tr></thead><tbody>
         ${b.runs.map((r) => runRow(r)).join('')}
       </tbody></table></div>
       <details class="console" open>
@@ -1625,11 +1647,8 @@ function runRow(r) {
   const row = `<tr class="clickable ${open ? 'open' : ''}" data-act="toggleRun" data-idx="${r.index}">
     <td class="num"><span class="caret">${icon('chevR', 12)}</span>${r.index + 1}</td>
     <td>${pill(r.status)}</td>
-    <td>${i ? `<div class="cell-main">${esc([i.firstName, i.middleName, i.lastName].filter(Boolean).join(' '))}</div><div class="cell-sub">${esc(i.email)}</div>` : '<span class="faint">-</span>'}</td>
-    <td class="mono muted">${esc(i?.password ?? '')}</td>
-    <td class="num-tab">${i ? `${pad2(i.dob.mm)}/${pad2(i.dob.dd)}/${i.dob.yyyy}` : ''}</td>
-    <td class="num-tab">${esc(i?.mobile ?? '')}</td>
-    <td>${i ? esc(i.jobStatus) + (i.jobTitle ? `<div class="cell-sub">${esc(i.jobTitle)}</div>` : '') : ''}</td>
+    <td>${i ? `<div class="cell-main">${esc([i.firstName, i.lastName].filter(Boolean).join(' '))}</div><div class="cell-sub">${esc(i.email)}</div>` : '<span class="faint">-</span>'}</td>
+    <td class="mono">${esc(i?.otp ?? '')}</td>
     <td class="mono muted" style="font-size:11.5px">${esc(r.fingerprint?.key ?? '')}${r.proxy ? `<div class="cell-sub" title="${esc(r.proxy.label)}">via ${esc(r.proxy.ip ? `${r.proxy.ip} ${r.proxy.country || ''}` : 'proxy')}</div>` : ''}</td>
     <td class="cell-err">${r.failedStep !== undefined ? `<b>Step ${r.failedStep + 1}:</b> ` : ''}${esc(r.error ?? '')}${
       !r.error && r.note ? `<span style="color:var(--warn, #d97706)" title="${esc(r.note)}">${icon('info', 13)} ${esc(dryStopShort(r))}</span>` : ''
@@ -1646,8 +1665,8 @@ function runRow(r) {
     )
     .join('');
   const px = r.proxy ? ` · proxy ${esc(r.proxy.label)}${r.proxy.ip ? ` → ${esc(r.proxy.ip)} ${esc([r.proxy.city, r.proxy.country].filter(Boolean).join(', '))}` : ''}${r.proxy.blocked != null ? ` · ${r.proxy.blocked} media file(s) skipped` : ''}` : '';
-  const extra = i ? `<div class="steplog-meta">${esc(i.address1)}${i.address2 ? ', ' + esc(i.address2) : ''}, ${esc(i.city)}, ${esc(i.province.name)} ${esc(i.postalCode)}${i.jobIndustry ? ' · ' + esc(i.jobIndustry) : ''}${r.finalUrl ? ` · ended on <span class="mono">${esc(r.finalUrl)}</span>` : ''}${px}</div>` : '';
-  return row + `<tr><td colspan="10" class="steplog">${extra}${lines || '<span class="muted small">No steps yet.</span>'}</td></tr>`;
+  const extra = i ? `<div class="steplog-meta">${esc(i.email)}${r.finalUrl ? ` · ended on <span class="mono">${esc(r.finalUrl)}</span>` : ''}${px}</div>` : '';
+  return row + `<tr><td colspan="7" class="steplog">${extra}${lines || '<span class="muted small">No steps yet.</span>'}</td></tr>`;
 }
 
 // ======================= PROXY =======================
@@ -1819,9 +1838,7 @@ function dsEditor() {
           ${btn('dsAddRows', 'Add row', { cls: 'small', ic: 'plus', attrs: 'data-n="1"' })}
           ${btn('dsAddRows', 'Add 10', { cls: 'small ghost', attrs: 'data-n="10"' })}
           <span class="vsep"></span>
-          ${btn('dsFillBlank', 'Fill empty passwords', { cls: 'small ghost', ic: 'shuffle', attrs: 'data-kind="password"', title: 'Suggest a strong password for every row without one' })}
-          ${btn('dsFillBlank', 'Fill empty phones', { cls: 'small ghost', ic: 'shuffle', attrs: 'data-kind="mobile"', title: "Suggest a mobile number (area code of the row's province) for every row without one" })}
-          ${btn('dsFillJobs', 'Fill empty job details', { cls: 'small ghost', ic: 'shuffle', title: 'Rows with a blank job status, industry or title: Employed, with an industry and a job title that go together' })}
+          ${btn('dsAddInboxes', 'Add Temp mail inboxes', { cls: 'small ghost', ic: 'mail', title: 'A row (with random names) for every Temp mail inbox that is not in this set yet' })}
           ${btn('dsResetAll', 'Mark all unused', { cls: 'small ghost', ic: 'refresh', title: 'Let runs use used and failed rows again' })}
         </div>
         <div class="row">
@@ -1839,10 +1856,8 @@ function dsEditor() {
             ${pages > 1 ? `<div class="pager">${btn('dsPage', 'Previous', { cls: 'tiny', attrs: `data-d="-1" ${S.dsPage ? '' : 'disabled'}` })}<span>Page ${S.dsPage + 1} of ${pages} · ${plural(vis.length, 'row')}</span>${btn('dsPage', 'Next', { cls: 'tiny', attrs: `data-d="1" ${S.dsPage < pages - 1 ? '' : 'disabled'}` })}</div>` : ''}`
           : `<div class="panel">${empty('table', 'No rows yet', 'Add a row to type one in, or import an Excel or CSV file. Columns are matched by name.', `${btn('dsAddRows', 'Add row', { cls: 'primary', ic: 'plus', attrs: 'data-n="1"' })}${btn('saveExport', 'Template', { ic: 'download', attrs: 'data-url="/api/datasets/template.xlsx"' })}`, true)}</div>`
       }
-      <datalist id="dl-industry">${S.catalog.jobIndustries.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
-      <datalist id="dl-title">${S.catalog.jobTitles.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
       <details class="disclosure" style="margin-top:14px"><summary>${icon('chevR', 14)}Format rules</summary>
-        <div class="disclosure-body note">${icon('info', 16)}<span>DOB as <b>MM/DD/YYYY</b>; mobile is 10 digits; postal code <b>A1A 1A1</b> and must match the province. Leave job status blank to use the bot setup's job combinations; industry and title only apply to <i>Employed</i>. Rows with errors are skipped by runs. Entries like “ontario” or “(416) 555-1234” are tidied up when you save.</span></div>
+        <div class="disclosure-body note">${icon('info', 16)}<span>Each row is one sign-up: <b>email</b>, <b>first name</b> and <b>last name</b>. The verification code is read from the email's inbox, so use addresses from the <b>Temp mail</b> tab (<b>Add Temp mail inboxes</b> does that for you). Rows with errors are skipped by runs.</span></div>
       </details>
     </div>`;
 }
@@ -1859,16 +1874,7 @@ function dsRow(i) {
     <td class="num">${i + 1}</td>
     <td title="${esc(statusTitle)}">${pill(r.status)}</td>
     ${txt('email', 'type="email" class="w-email"')}
-    ${cell('password', `<div class="pw"><input data-f="password" value="${esc(r.password)}" class="mono">${iconBtn('dsSuggest', 'shuffle', 'Suggest a strong password', 'ghost tiny', 'data-kind="password"')}</div>`)}
-    ${txt('firstName')}${txt('middleName')}${txt('lastName')}
-    ${txt('dob', 'placeholder="MM/DD/YYYY" class="w-dob"')}
-    ${cell('mobile', `<div class="pw"><input data-f="mobile" value="${esc(r.mobile)}" placeholder="10 digits" class="w-phone">${iconBtn('dsSuggest', 'shuffle', 'Suggest a mobile number for this province', 'ghost tiny', 'data-kind="mobile"')}</div>`)}
-    ${txt('address1', 'class="w-addr"')}${txt('address2')}${txt('city')}
-    ${cell('province', `<select data-f="province"><option value=""></option>${S.catalog.provinces.map((p) => `<option value="${p.code}" ${p.code === r.province ? 'selected' : ''}>${p.code}</option>`).join('')}${r.province && !S.catalog.provinces.some((p) => p.code === r.province) ? `<option selected>${esc(r.province)}</option>` : ''}</select>`)}
-    ${txt('postalCode', 'placeholder="A1A 1A1" class="w-postal"')}
-    ${cell('jobStatus', `<select data-f="jobStatus"><option value="">From bot setup</option>${S.catalog.jobStatuses.map((s) => `<option ${s === r.jobStatus ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`)}
-    ${txt('jobIndustry', `list="dl-industry" class="w-job" ${employed ? '' : 'disabled placeholder="-"'}`)}
-    ${txt('jobTitle', `list="dl-title" class="w-job" ${employed ? '' : 'disabled placeholder="-"'}`)}
+    ${txt('firstName')}${txt('lastName')}
     <td class="ops"><span class="row-actions">${r.status !== 'new' ? iconBtn('dsResetRow', 'refresh', 'Mark unused so a run can use it again', 'ghost tiny') : ''}${r.status !== 'used' ? iconBtn('dsUsedRow', 'check', 'Mark used so runs skip it', 'ghost tiny') : ''}${iconBtn('dsDupRow', 'copy', 'Duplicate row', 'ghost tiny')}${iconBtn('dsDelRow', 'trash', 'Delete row', 'ghost tiny danger')}</span></td>
   </tr>`;
 }
@@ -1911,7 +1917,6 @@ function dsBulkBar() {
       <span class="vsep"></span>
       ${btn('dsBulkUnused', 'Mark unused', { cls: 'small', ic: 'refresh', title: 'Let runs use these rows again' })}
       ${btn('dsBulkUsed', 'Mark used', { cls: 'small', ic: 'check', title: 'Runs skip these rows (e.g. the account already exists)' })}
-      ${btn('dsBulkJobs', 'Fill job details', { cls: 'small', ic: 'shuffle', title: 'Blank job status / industry / title in these rows: Employed, with an industry and title that go together' })}
       ${btn('dsBulkDelete', 'Delete', { cls: 'small danger', ic: 'trash' })}
       <span class="grow"></span>
       ${btn('dsSelNone', 'Clear selection', { cls: 'tiny ghost' })}
@@ -2411,6 +2416,19 @@ const ACT = {
     const first = $(`table.dsgrid tr[data-ri="${S.ds.records.length - n}"]`);
     first?.scrollIntoView({ block: 'nearest' });
     $('input', first || document.body)?.focus();
+  },
+  dsAddInboxes: async () => {
+    const inboxes = await api('GET', '/api/tempmail');
+    const have = new Set(S.ds.records.map((r) => r.email.trim().toLowerCase()));
+    const fresh = inboxes.filter((a) => !have.has(a.address.toLowerCase()));
+    if (!fresh.length) return toast(inboxes.length ? 'Every Temp mail inbox is already in this set' : 'No Temp mail inboxes yet - make some on the Temp mail tab', !inboxes.length);
+    for (const a of fresh) {
+      const p = await api('GET', '/api/sample-record');
+      S.ds.records.push({ ...newRecord(), email: a.address, firstName: p.firstName, lastName: p.lastName });
+    }
+    markDsDirty();
+    render();
+    toast(`Added ${plural(fresh.length, 'row')} - review, then save`);
   },
   dsSuggest: async (el) => {
     const r = S.ds.records[Number(el.closest('tr').dataset.ri)];
@@ -3421,7 +3439,7 @@ const tourSteps = () => {
     },
     {
       tab: 'rules', sel: ['.rule', '.page-body'], title: 'Edge-case rules',
-      body: 'What the bot does when the site shows something: <i>email already exists</i> → new email and retry, <i>We couldn’t verify you</i> → fail the run, <i>Choose a deposit</i> → success. Change the texts or add your own.',
+      body: 'What the bot does when the site shows something, e.g. <i>email already exists</i> → new email and retry. There are none built in: add your own here.',
     },
     { tab: 'data', sel: ['.page-actions', '.page-body'], title: 'Test data', body: 'Optional: type in or import your own accounts (Excel / CSV), one row per run. Rows are marked used or failed as runs take them. Without it, the bot makes up fresh data for every run.' },
     { tab: 'configs', sel: ['.page-actions', '.md-list', '.page-body'], title: 'Bot setup', body: 'A saved recipe for a batch: the flow, how many runs and how many at once, browser, connection, data and job combinations. Start a batch from here.' },
@@ -3561,7 +3579,7 @@ async function bootPanel() {
   document.title = 'Live run';
   S.catalog = await api('GET', '/api/catalog');
   document.title = `Live run - ${S.catalog.variant?.name ?? 'Lancaster Helper'}`;
-  S.FT = Object.fromEntries(S.catalog.fieldTypes.map((f) => [f.value, f]));
+  S.FT = Object.fromEntries([...(S.catalog.legacyFieldTypes || []), ...S.catalog.fieldTypes].map((f) => [f.value, f]));
   const es = new EventSource('/api/events');
   es.addEventListener('live', (e) => onLive(JSON.parse(e.data)));
   es.addEventListener('ui', (e) => {

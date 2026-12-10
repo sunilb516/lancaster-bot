@@ -23,7 +23,8 @@ export type FieldType =
   | 'postalCode'
   | 'jobStatus'
   | 'jobIndustry'
-  | 'jobTitle';
+  | 'jobTitle'
+  | 'otp'; // verification code sent to this run's email (read from its Temp mail inbox)
 
 export type StepAction = 'goto' | 'click' | 'fill' | 'select' | 'check' | 'uncheck' | 'press' | 'wait';
 
@@ -106,6 +107,8 @@ export interface Rule {
 }
 
 export interface DataSettings {
+  /** tempmail: every run gets a new mail.tm inbox (needed to read the verification code); pattern: made-up address */
+  emailSource?: 'tempmail' | 'pattern';
   emailDomain: string;
   emailPattern: string; // tokens: {first} {last} {f} {l} {rand} {n} {yyyy}
   passwordMode: 'fixed' | 'random';
@@ -245,6 +248,8 @@ export interface Identity {
   jobStatus: string;
   jobIndustry: string;
   jobTitle: string;
+  /** verification code typed in this run (read from the email) */
+  otp?: string;
 }
 
 export interface FingerprintProfile {

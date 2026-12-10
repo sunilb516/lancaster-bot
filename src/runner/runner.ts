@@ -58,6 +58,18 @@ const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`);
 import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismissConsentBanner, executeStep, handleProvinceGate, isEndRule, JOIN_BUTTON, PROVINCE_GATE_CHOICE, waitForJoinOpened, matchRuleNow, waitForPageReady, watchNetwork, type StepSignal } from './executor';
 import { nextFingerprint } from './fingerprint';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
+import { waitForOtp } from '../otp';
+import { createOne as newTempInbox } from '../tempmail';
+
+/** a new Temp mail (mail.tm) inbox for this run's email, so its verification code can be read */
+async function tempInbox() {
+  try {
+    return (await newTempInbox()).address;
+  } catch (e) {
+    throw new Error(`Couldn't make a Temp mail inbox for this run: ${(e as Error).message}`);
+  }
+}
+const usesTempMail = (data: DataSettings) => (data.emailSource ?? 'tempmail') === 'tempmail';
 
 export type Emit = (type: string, data: unknown) => void;
 
@@ -545,9 +557,11 @@ export class BatchRunner {
     run.status = 'running';
     run.startedAt = new Date().toISOString();
     const record = this.opts.records?.[run.index];
+    let needInbox = false; // a new Temp mail inbox is made at the start of the run (below)
     if (!again || !run.identity) {
       run.identity = record ? recordToIdentity(record, data, run.index) : generateIdentity(data, run.index);
       run.recordId = record?.id;
+      needInbox = !record && usesTempMail(data) && flow.steps.some((s) => s.field === 'otp');
       run.fingerprint = nextFingerprint(used, { headed: dryRun || !config.headless });
     } else {
       // start over: nothing of the attempt before counts against this one
@@ -555,7 +569,7 @@ export class BatchRunner {
       run.log.push({ ms: 0, stepIndex: 0, action: 'goto', field: 'none', status: 'rule', message: `${why} - fresh browser, ${again === 'next' ? 'next proxy' : 'same proxy'}` });
     }
     this.save();
-    this.log(`Run #${run.index + 1}: ${again ? 'restarting - ' : ''}${run.identity.email} | ${run.identity.jobStatus}${run.identity.jobTitle ? ` / ${run.identity.jobIndustry} / ${run.identity.jobTitle}` : ''} | ${run.fingerprint!.key}`, run.index);
+    this.log(`Run #${run.index + 1}: ${again ? 'restarting - ' : ''}${run.identity.email} | ${run.identity.firstName} ${run.identity.lastName} | ${run.fingerprint!.key}`, run.index);
 
     const fp = run.fingerprint!;
     const proxyCfg = this.opts.network === 'proxy' ? this.opts.proxy : undefined;
@@ -643,6 +657,12 @@ export class BatchRunner {
     };
 
     try {
+      if (needInbox) {
+        this.live(run, 'Making a Temp mail inbox for this run…');
+        run.identity!.email = await tempInbox();
+        this.log(`Run #${run.index + 1}: email ${run.identity!.email} (Temp mail inbox)`, run.index);
+        this.save();
+      }
       const sameProxy = again === 'same' ? this.runProxy.get(run.index) : undefined;
       let page: Page;
       if (proxyCfg && sameProxy) {
@@ -660,6 +680,17 @@ export class BatchRunner {
         timeoutMs: config.stepTimeoutMs,
         dryRun,
         typing: pace.enabled ? { min: pace.typeMinMs, max: pace.typeMaxMs } : undefined,
+        // the code mailed after the email step: only mail from this attempt counts
+        otp: (signal?: StepSignal) => {
+          const otpStep = steps.find((s) => s.field === 'otp');
+          return waitForOtp(run.identity!.email, {
+            since: Date.parse(run.startedAt!),
+            digits: Number(otpStep?.format) || undefined,
+            timeoutMs: Math.max(120_000, config.stepTimeoutMs),
+            signal,
+            say: (msg) => this.live(run, msg),
+          });
+        },
       };
       const stopAt = dryRun ? finalSubmitIndex(steps) : -1;
       let acted = false;
@@ -969,6 +1000,7 @@ export class BatchRunner {
             }
             const before = hit.regenerate.map((f) => `${f}`).join(', ');
             regenerateFields(run.identity, hit.regenerate, data, run.index);
+            if (hit.regenerate.includes('email') && usesTempMail(data) && steps.some((s) => s.field === 'otp')) run.identity.email = await tempInbox();
             push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${hit.name}" → regenerated ${before}, retry ${n}/${hit.maxRetries}` });
             this.log(`Run #${run.index + 1}: rule "${hit.name}" → new ${before}: ${run.identity.email}`, run.index);
             // re-fill every earlier step that uses a regenerated field, then repeat this submit

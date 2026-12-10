@@ -352,16 +352,22 @@ export interface FieldTypeInfo {
   formatHint?: string;
 }
 
+// The sign-up asks for: email → verification code → "What are you looking for?" (plain clicks) → first + last name.
 export const FIELD_TYPES: FieldTypeInfo[] = [
   { value: 'none', label: '- recorded value / plain click' },
   { value: 'static', label: 'Static value' },
   { value: 'email', label: 'Email' },
+  { value: 'otp', label: 'Verification code (from the email)', formatHint: 'digits in the code, e.g. 6' },
+  { value: 'firstName', label: 'First name' },
+  { value: 'lastName', label: 'Last name' },
+];
+
+/** Field types of the earlier sign-up form: no longer offered, but older flows that use them still run. */
+export const LEGACY_FIELD_TYPES: FieldTypeInfo[] = [
   { value: 'confirmEmail', label: 'Confirm email' },
   { value: 'password', label: 'Password' },
   { value: 'confirmPassword', label: 'Confirm password' },
-  { value: 'firstName', label: 'First name' },
   { value: 'middleName', label: 'Middle name (optional)' },
-  { value: 'lastName', label: 'Last name' },
   { value: 'eSignature', label: 'Electronic signature (first + last name)' },
   { value: 'dob', label: 'DOB (single field)', formatHint: 'MM/DD/YYYY' },
   { value: 'dobMonth', label: 'DOB – month', formatHint: 'MM | M | MMMM | MMM' },
