@@ -69,6 +69,7 @@ class RestartRun extends Error {
 const MAX_JOIN_RESTARTS = 3;
 const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`, r);
 import { installFlashCatcher } from './executor';
+import { resendCode, resolve, signedInHeader, wrongCodeShown } from './executor';
 import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismissConsentBanner, executeStep, handleProvinceGate, isEndRule, JOIN_BUTTON, PROVINCE_GATE_CHOICE, waitForJoinOpened, matchRuleNow, waitForPageReady, watchNetwork, type StepSignal } from './executor';
 import { fitToExit, localTimeZone, nextFingerprint } from './fingerprint';
 import { stealthScript } from './stealth';
@@ -491,6 +492,17 @@ export class BatchRunner {
   }
 
   /** Pause this run at step i (manual mode) and bring the live panel up. */
+  /** the account is made already: the "run succeeded" toast was seen, or the header shows the profile icon
+   *  (twice, 0.7 s apart) - how it showed, else '' */
+  private async signedInNow(page: Page, rules: Rule[], fired: Set<string>, flashed: Map<string, number>): Promise<string> {
+    const goal = rules.find((r) => r.enabled && isEndRule(r) && r.action === 'success');
+    if (!goal) return '';
+    if (flashed.has(goal.id) && (!goal.onlyAfter || fired.has(goal.onlyAfter))) return `"${goal.name}" seen`;
+    if (!(await signedInHeader(page).catch(() => false))) return '';
+    await page.waitForTimeout(700).catch(() => {});
+    return (await signedInHeader(page).catch(() => false)) ? 'signed in (profile icon in the header)' : '';
+  }
+
   private handOver(run: RunResult, i: number, banner: string, logMsg: string) {
     run.mode = 'manual';
     run.manual = true;
@@ -825,12 +837,18 @@ export class BatchRunner {
     const steps = flow.steps;
     let i = 0;
     let reachedEnd = true;
+    let signedInEarly = ''; // the account was made before the flow's last step ("Welcome back" / profile icon): how it showed
     let manualResult: 'success' | 'failed' | undefined;
     let restartAs: 'same' | 'next' | undefined; // "Restart run" pressed: start over after this attempt is closed
     let restartWhy = 'restarted by you';
     let failSeen: Rule | undefined; // a "fail the run" text seen by the background watcher (e.g. a short toast)
     let failWatch: { stop: () => void } | undefined;
     let pauseWatch: { stop: () => void } | undefined;
+    let headerWatch: ReturnType<typeof setInterval> | undefined; // result page: the signed-in header
+    // "Wrong code": the codes the site turned down, and how often a newer one was entered
+    const triedCodes = new Set<string>();
+    let codeRetries = 0;
+    const otpIdx = steps.findIndex((s) => s.field === 'otp');
     let stepSignal: StepSignal | undefined; // the step that is running now (the watcher can cut its wait short)
     run.mode = 'auto';
     run.cursor = 0;
@@ -894,15 +912,26 @@ export class BatchRunner {
         dryRun,
         typing: pace.enabled ? { min: pace.typeMinMs, max: pace.typeMaxMs } : undefined,
         // the code mailed after the email step: only mail from this attempt counts
-        otp: (signal?: StepSignal) => {
+        otp: async (signal?: StepSignal) => {
           const otpStep = steps.find((s) => s.field === 'otp');
-          return waitForOtp(run.identity!.email, {
+          const base = {
             since: Date.parse(run.startedAt!),
             digits: Number(otpStep?.format) || undefined,
-            timeoutMs: Math.max(120_000, config.stepTimeoutMs),
             signal,
-            say: (msg) => this.live(run, msg),
-          });
+            say: (msg: string) => this.live(run, msg),
+            tried: triedCodes,
+          };
+          if (!triedCodes.size) return waitForOtp(run.identity!.email, { ...base, timeoutMs: Math.max(120_000, config.stepTimeoutMs) });
+          // after a "Wrong code": a newer code may be on its way; none within 45 s → press "Resend code" and wait again
+          try {
+            return await waitForOtp(run.identity!.email, { ...base, timeoutMs: 45_000 });
+          } catch (e) {
+            if (signal?.aborted || this.stopped) throw e;
+          }
+          if (await resendCode(page, signal, (m) => this.live(run, m))) {
+            push({ stepIndex: otpIdx, action: 'click', field: 'none', status: 'rule', message: 'no newer code arrived - pressed "Resend code"' });
+          }
+          return waitForOtp(run.identity!.email, { ...base, timeoutMs: 120_000 });
         },
       };
       const stopAt = dryRun ? finalSubmitIndex(steps) : -1;
@@ -939,6 +968,22 @@ export class BatchRunner {
           break;
         }
         if (i >= steps.length) break;
+        // after the code was entered: "Welcome back" or the profile icon in the header means the account is made -
+        // the rest of the flow isn't needed, straight on to the result (and the breeder's profile)
+        if (!dryRun && !isManual() && otpIdx >= 0 && i > otpIdx) {
+          let early = await this.signedInNow(page, rules, fired, flashed);
+          // the site may sign you in while still asking for things (pet choice, names...): while the next step's
+          // field is on the page, the flow goes on
+          if (early && steps[i].selector && (await resolve(page, steps[i].selector!, 400).then(() => true, () => false))) early = '';
+          if (early) {
+            signedInEarly = early;
+            push({ stepIndex: i - 1, action: steps[i - 1].action, field: steps[i - 1].field, status: 'rule', message: `${early} → account made, skipping steps ${i + 1}–${steps.length}` });
+            this.log(`Run #${run.index + 1}: ${early} after step ${i} - skipping the rest of the flow`, run.index);
+            for (let j = i; j < steps.length; j++) push({ stepIndex: j, action: steps[j].action, field: steps[j].field, status: 'skipped', message: 'not needed - already signed in' });
+            i = steps.length;
+            break;
+          }
+        }
         const step = steps[i];
         const manualStep = isManual();
 
@@ -1064,9 +1109,8 @@ export class BatchRunner {
           // on to the next step (Continue…) without it - those steps can't work without it.
           const btnText = step.selector?.text?.trim();
           const isField = ['fill', 'select', 'check', 'uncheck'].includes(step.action);
-          const what = isField ? `the ${fieldName(step)} field` : `"${btnText}"`;
-          const missing =
-            !manualStep && !step.optional && /^Element not (found|filled)/.test((e as Error).message) && (isField || (step.action === 'click' && !!btnText));
+          const what = isField ? `the ${fieldName(step)} field` : btnText ? `"${btnText}"` : 'the button';
+          const missing = !manualStep && !step.optional && /^Element not (found|filled)/.test((e as Error).message) && (isField || step.action === 'click');
           if (missing && patience.has(i) && !this.isHeadless()) {
             // still not there after the longer wait: pause for you (the run doesn't go on, and doesn't fail either)
             const filled = /^Element not filled/.test((e as Error).message);
@@ -1091,6 +1135,11 @@ export class BatchRunner {
             const banner = await dismissConsentBanner(page);
             if (banner) push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `a cookie / consent banner was in the way - ${banner} it` });
             continue; // same i → try once more, with the longer wait
+          }
+          if (!manualStep && step.field === 'otp' && triedCodes.size && !this.isHeadless() && /No verification code arrived/.test((e as Error).message)) {
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: (e as Error).message.split('\n')[0] });
+            this.handOver(run, i, `No newer code arrived after "Wrong code". Enter a code yourself (or press "Resend code" in the browser), then press “Skip” and “Resume auto” - or “Resume auto” to read the mailbox again.`, 'no newer code after "Wrong code" - paused for you');
+            continue;
           }
           if (step.optional) {
             push({ stepIndex: i, action: step.action, field: step.field, status: 'skipped', message: `optional: ${(e as Error).message}`, ms: Date.now() - t0 });
@@ -1138,6 +1187,31 @@ export class BatchRunner {
         }
         // let the site answer the submit before judging the page (an old error message may still be on screen)
         if (net) await net.settle();
+        // the click(s) right after the verification code: "Wrong code" → take the newest code from the mailbox and
+        // enter it again (a code mailed earlier was replaced by a newer one); after 3 tries the run pauses for you
+        if (!manualStep && !dryRun && !cutSeen && otpIdx >= 0 && i > otpIdx && step.action === 'click' && steps.slice(otpIdx + 1, i + 1).every((s) => s.action === 'click')) {
+          const wrong = await orCut(wrongCodeShown(page, 4000));
+          if (wrong && !cutSeen) {
+            const bad = run.identity.otp ? String(run.identity.otp) : '';
+            if (bad) triedCodes.add(bad.toUpperCase());
+            codeRetries++;
+            if (codeRetries > 3 && !this.isHeadless()) {
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: `the site said "${wrong}" again (code ${bad}) - paused for you` });
+              this.handOver(run, otpIdx, `The site keeps saying "${wrong}". Enter the code from the mailbox yourself, then press “Skip” and “Resume auto”.`, `"${wrong}" 3 times - paused for you`);
+              i = otpIdx;
+              continue;
+            }
+            if (codeRetries > 3) {
+              run.failedStep = i;
+              throw new Error(`The site said "${wrong}" for every code (${[...triedCodes].join(', ')})`);
+            }
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${wrong}" for ${bad || 'the code'} - taking the newest code from the mailbox and entering it again (${codeRetries}/3)` });
+            this.log(`Run #${run.index + 1}: "${wrong}" for ${bad} - getting a newer code (${codeRetries}/3)`, run.index);
+            i = otpIdx;
+            readyUrl = page.url();
+            continue;
+          }
+        }
         // a click that moves the form on: let the site finish processing that page before the next step
         if (pace.enabled && !manualStep && step.action === 'click' && (ruleStep || PAGE_BUTTON.test((step.selector?.text ?? '').trim()))) {
           await orCut(waitForPageReady(page, config.stepTimeoutMs, 3000));
@@ -1282,10 +1356,23 @@ export class BatchRunner {
       // "Choose a deposit" → success, "We couldn't verify you" → fail). Only real runs reach this far.
       const endRules = rules.filter((r) => r.enabled && isEndRule(r) && r.action !== 'ignore');
       const goal = endRules.find((r) => r.action === 'success');
-      let reachedGoal = false;
-      if (!dryRun && reachedEnd && endRules.length) {
+      let reachedGoal = !!signedInEarly;
+      if (!dryRun && reachedEnd && endRules.length && !reachedGoal) {
         const last = Math.max(0, steps.length - 1);
         const clickPace: [number, number] = [pace.afterClickMinMs ?? 1500, pace.afterClickMaxMs ?? 3500];
+        // no "Welcome back" toast? The site's header then shows the profile icon instead of "Sign in": that's a
+        // made account too (seen twice in a row, so a header that's still loading doesn't count)
+        let headerHits = 0;
+        let headerBusy = false;
+        if (goal)
+          headerWatch = setInterval(() => {
+            if (headerBusy || page.isClosed()) return;
+            headerBusy = true;
+            void signedInHeader(page)
+              .then((ok) => void (headerHits = ok ? headerHits + 1 : 0))
+              .catch(() => void (headerHits = 0))
+              .finally(() => void (headerBusy = false));
+          }, 700);
         for (;;) {
           if (this.stopped) throw new Error('Stopped');
           if (runCtl.restart) throw new RestartRun(runCtl.restart);
@@ -1300,7 +1387,8 @@ export class BatchRunner {
           this.live(run, 'Waiting for the result page…');
           cutSeen = false;
           // a "run succeeded" toast may have come and gone already (caught by the page itself)
-          const flashGoal = () => failSeen ?? endRules.find((r) => r.action === 'success' && flashed.has(r.id) && (!r.onlyAfter || fired.has(r.onlyAfter)));
+          const flashGoal = () =>
+            failSeen ?? endRules.find((r) => r.action === 'success' && flashed.has(r.id) && (!r.onlyAfter || fired.has(r.onlyAfter))) ?? (goal && headerHits >= 2 ? goal : undefined);
           const hit = await orCut(detectRule(page, rules, 'end', fired, flashGoal));
           if (cutSeen) continue; // a live-panel button was pressed - handled at the top of the loop
           if (!hit) {
@@ -1312,9 +1400,11 @@ export class BatchRunner {
           }
           fired.add(hit.id);
           if (hit.action === 'success') {
-            push({ stepIndex: last, action: steps[last].action, field: steps[last].field, status: 'rule', message: `"${hit.name}" → run succeeded` });
+            const byHeader = hit === goal && headerHits >= 2 && !flashed.has(hit.id);
+            push({ stepIndex: last, action: steps[last].action, field: steps[last].field, status: 'rule', message: byHeader ? 'signed in: the header shows the profile icon instead of "Sign in" → run succeeded' : `"${hit.name}" → run succeeded` });
             this.log(`Run #${run.index + 1}: rule "${hit.name}" → success`, run.index);
             reachedGoal = true;
+            if (headerWatch) clearInterval(headerWatch);
             break;
           }
           if (hit.action === 'acceptTerms' || hit.action === 'jobInfo' || hit.action === 'clickContinue') {
@@ -1500,6 +1590,7 @@ export class BatchRunner {
     } finally {
       failWatch?.stop();
       pauseWatch?.stop();
+      if (headerWatch) clearInterval(headerWatch);
       if (restartAs) {
         // starting over: close this attempt's browser and nothing else (no screenshot, row update or IP rotation)
         this.ctl.delete(run.index);

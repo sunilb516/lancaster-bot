@@ -37,7 +37,9 @@ export function pickCode(text: string, digits = 6): string | null {
 
 const SLACK_MS = 15_000; // clocks differ a little between this PC and mail.tm
 
-async function fromMailbox(email: string, since: number, digits: number): Promise<string | null> {
+/** Newest first: the first code found wins. A code already tried (the site said "Wrong code") and everything older
+ *  than it is passed over - only a code mailed after it can be the right one. */
+async function fromMailbox(email: string, since: number, digits: number, tried: Set<string>): Promise<string | null> {
   const box = findMailbox(email);
   if (!box)
     throw new Error(
@@ -52,9 +54,9 @@ async function fromMailbox(email: string, since: number, digits: number): Promis
   for (const m of list) {
     // Outlook's list already shows the start of the mail ("Your code is DK96YT …"): no need to open it
     const quick = box.kind === 'outlook' ? codeFromWords(m.subject ?? '', m.intro ?? '', '') : null;
-    if (quick) return quick;
-    const c = codeInMail(await mailOne(box, m.id), digits);
-    if (c) return c;
+    const c = quick ?? codeInMail(await mailOne(box, m.id), digits);
+    if (!c) continue;
+    return tried.has(c.toUpperCase()) ? null : c;
   }
   return null;
 }
@@ -66,6 +68,8 @@ export interface OtpWait {
   signal?: { aborted: boolean; reason?: string };
   /** progress for the live panel / log */
   say?: (msg: string) => void;
+  /** codes the site already turned down ("Wrong code"): only a newer one is taken */
+  tried?: Set<string>;
 }
 
 /** Wait for the verification code sent to `email` (checks every 3 s, up to 2 minutes by default). */
@@ -73,12 +77,24 @@ export async function waitForOtp(email: string, o: OtpWait): Promise<string> {
   const timeoutMs = waitCap ?? o.timeoutMs ?? 120_000;
   const digits = o.digits && o.digits > 0 ? o.digits : 6;
   const deadline = Date.now() + timeoutMs;
-  o.say?.(`waiting for the verification code sent to ${email}…`);
+  const tried = new Set([...(o.tried ?? [])].map((c) => c.toUpperCase()));
+  o.say?.(tried.size ? `waiting for a new verification code at ${email} (not ${[...tried].join(', ')})…` : `waiting for the verification code sent to ${email}…`);
   for (;;) {
     if (o.signal?.aborted) throw new Error(o.signal.reason ?? 'Interrupted');
     let code: string | null = null;
     try {
-      code = override ? await override(email, o.since) : await fromMailbox(email, o.since, digits);
+      code = override ? await override(email, o.since) : await fromMailbox(email, o.since, digits, tried);
+      if (code && override && tried.has(code.toUpperCase())) code = null;
+      // a second code often follows the first by a few seconds (the button was pressed twice, "Resend"...):
+      // look once more and take the newest - an older code is turned down by the site
+      if (code && !override) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const newer = await fromMailbox(email, o.since, digits, tried).catch(() => null);
+        if (newer && newer !== code) {
+          o.say?.(`a newer code arrived (${newer}) - using that one`);
+          code = newer;
+        }
+      }
     } catch (e) {
       if (/not a Temp mail inbox|isn't signed in yet|needs signing in again/.test((e as Error).message)) throw e;
       o.say?.(`checking the inbox failed (${short(e)}) - trying again`);

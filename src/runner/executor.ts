@@ -329,15 +329,23 @@ export interface StepSignal {
   reason?: string;
 }
 
+/** a selector made for this one element (test id, real id, name): it's there or the page isn't ready yet */
+const SOLID = /^(?:[a-z]+)?(?:\[(?:data-(?:testid|test|cy|qa)|name)=["'][^"']+["']\]|#[\w-]+)$/i;
+
 export async function resolve(page: Page, sel: SelectorSet, timeoutMs: number, allowHidden = false, signal?: StepSignal, accept?: (l: Locator) => Promise<boolean>): Promise<Locator> {
   const deadline = Date.now() + timeoutMs;
   const hiddenAfter = Date.now() + timeoutMs / 3;
+  // a step recorded with a solid selector (e.g. [data-testid="continue-signup"]) first waits for exactly that element:
+  // its loose fallbacks ("Continue", a label) could match a button of the page before, still on screen - the run
+  // would then jump ahead on the wrong page. Only after a while are the fallbacks tried too (the site may have changed).
+  const solid = [sel.css, ...(sel.alternates ?? [])].map((s) => s?.trim() ?? '').filter((s) => SOLID.test(s) && !MADE_UP_ID.test(s));
+  const looseAfter = solid.length ? Date.now() + Math.min(10_000, timeoutMs / 2) : 0;
   for (;;) {
     if (signal?.aborted) throw new Error(signal.reason ?? 'Step interrupted');
     let hiddenMatches = 0;
     let hiddenHit: Locator | null = null;
     for (const scope of scopes(page)) {
-      for (const c of candidates(scope, sel)) {
+      for (const c of Date.now() < looseAfter ? solid.map((s) => scope.locator(s)) : candidates(scope, sel)) {
         try {
           const { hit, count } = await firstVisible(c, accept);
           if (hit) return hit;
@@ -635,6 +643,8 @@ async function fillOtp(ctx: ExecContext, loc: Locator, code: string) {
     return;
   }
   const boxes = frame.locator('[data-lh-otp]');
+  // a code typed before (it was wrong): empty the boxes first, last to first
+  for (let k = n - 1; k >= 0; k--) if (await boxes.nth(k).inputValue().catch(() => '')) await boxes.nth(k).fill('').catch(() => {});
   await boxes.nth(0).click().catch(() => {});
   for (const ch of code) {
     await ctx.page.keyboard.type(ch);
@@ -648,6 +658,63 @@ async function fillOtp(ctx: ExecContext, loc: Locator, code: string) {
       await b.fill(code[k]);
     }
   }
+}
+
+const WRONG_CODE = /\b(?:wrong|invalid|incorrect)\s+(?:verification\s+|one[- ]time\s+|security\s+)?code\b|\bcode\s+(?:is\s+)?(?:invalid|incorrect|wrong|expired)\b|\bcode\s+has\s+expired\b/i;
+
+/** "Wrong code" (or "Invalid code", "Code expired"...) on the page within `ms`: the message, else null.
+ *  Stops early once the code boxes are gone (the site took the code and moved on). */
+export async function wrongCodeShown(page: Page, ms: number): Promise<string | null> {
+  const msg = page.getByText(WRONG_CODE).first();
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    if (await msg.isVisible().catch(() => false)) return ((await msg.innerText().catch(() => '')) || 'Wrong code').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const boxes = await page.locator('[data-lh-otp]').count().catch(() => 0);
+    if (!boxes && Date.now() > end - ms + 1500) {
+      // single code box (no marks): keep looking the whole time; boxes gone → moved on
+      const single = await page.locator('input[autocomplete="one-time-code"]').count().catch(() => 0);
+      if (!single) return null;
+    }
+    await sleep(250);
+  }
+  return null;
+}
+
+/** "Resend code": waits (up to 75 s) for its countdown to end, then presses it. false when there's no such button. */
+export async function resendCode(page: Page, signal?: StepSignal, say?: (m: string) => void): Promise<boolean> {
+  const btn = page.getByRole('button', { name: /resend/i }).or(page.getByRole('link', { name: /resend/i })).first();
+  for (const end = Date.now() + 75_000; Date.now() < end; ) {
+    if (signal?.aborted) return false;
+    const text = (await btn.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+    if (text && !/\d:\d\d|\bin\s+\d/.test(text) && (await btn.isEnabled().catch(() => false))) {
+      await btn.click({ timeout: 5000 }).catch(() => {});
+      say?.('pressed "Resend code" - waiting for the new code…');
+      return true;
+    }
+    if (!text && !(await btn.isVisible().catch(() => false)) && Date.now() > end - 70_000) return false;
+    say?.(text ? `waiting to press "Resend code" (${text})…` : 'looking for "Resend code"…');
+    await sleep(1000);
+  }
+  return false;
+}
+
+/** The site's header shows a signed-in person: a profile / account control at the top, and no "Sign in" or
+ *  "Log in" button there any more. */
+export function signedInHeader(page: Page): Promise<boolean> {
+  return page.evaluate(`(() => {
+    const top = (el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4 || r.top > 220 || r.bottom < 0) return false;
+      const s = getComputedStyle(el);
+      return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
+    };
+    const ctrls = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"]')).filter(top);
+    const words = (el) => (el.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (ctrls.some((el) => /^(sign ?in|log ?in|sign ?up|register|join( now)?)$/i.test(words(el)))) return false;
+    return ctrls.some((el) => {
+      const a = [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-testid'), el.getAttribute('href'), el.id].join(' ');
+      return /account|profile|avatar|user[-_ ]?(menu|nav|button|icon)|my[-_ ]?(account|profile)|log ?out|sign ?out|dashboard/i.test(a);
+    });
+  })()`) as Promise<boolean>;
 }
 
 export function resolveUrl(stepUrl: string | undefined, siteUrl: string) {
