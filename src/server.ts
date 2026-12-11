@@ -514,11 +514,27 @@ app.get('/api/runs/:id', h((req) => {
 }));
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 app.post('/api/runs', h((req) => {
-  const { configId, flowId, dryRun, network: netOverride, browser: browserOverride, manual, breeders: breederIn } = req.body as {
+  const body = req.body as {
     configId?: string; flowId?: string; dryRun?: boolean; network?: NetworkMode; browser?: string;
     breeders?: { id?: unknown; name?: unknown; url?: unknown }[]; // Breeders tab: one run per picked breeder
     manual?: Partial<TestRecord>; // flow test with values typed in by the user instead of generated ones
+    retryOf?: { batchId?: string; index?: number }; // "Retry" on a failed run: that run once more, as a new batch
   };
+  // Retry: the same bot setup, the same breeder, and the same test-data row when it isn't used up
+  let retryRecordId: string | undefined;
+  if (body.retryOf) {
+    const old = active.get(String(body.retryOf.batchId))?.batch ?? batches.get(String(body.retryOf.batchId));
+    const r = old?.runs[Number(body.retryOf.index)];
+    if (!old || !r) throw bad('That run is not there any more');
+    if (r.status !== 'failed' && r.status !== 'stopped') throw bad('Only a failed or stopped run can be retried');
+    if (old.dryRun) throw bad('Retry is for real runs - start a dry run from the flow instead');
+    if (!old.configId || !configs.get(old.configId)) throw bad('The bot setup of that run no longer exists');
+    body.configId = old.configId;
+    body.dryRun = false;
+    body.breeders = r.breeder ? [r.breeder] : undefined;
+    retryRecordId = r.recordId;
+  }
+  const { configId, flowId, dryRun, network: netOverride, browser: browserOverride, manual, breeders: breederIn } = body;
   let manualRec: TestRecord | undefined;
   if (manual) {
     manualRec = normalizeRecord({ ...manual, id: undefined, status: 'new' });
@@ -572,7 +588,8 @@ app.post('/api/runs', h((req) => {
   const testName = `Flow test (${dryRun ? 'dry run' : 'real submit'}${manual ? ', your values' : ''})`;
   const baseCfg = config ? (manual ? { ...cfg, count: 1, concurrency: 1, name: testName } : cfg) : { ...cfg, count: 1, concurrency: 1, name: testName };
   const runCfg0 = browser ? { ...baseCfg, browserChannel: browser } : baseCfg;
-  const runCfg = breeders ? { ...runCfg0, count: breeders.length, name: `${config?.name ?? "Run"} · ${plural(breeders.length, 'breeder')}` } : runCfg0;
+  const runCfg0b = body.retryOf ? { ...runCfg0, count: 1, name: `${config?.name ?? 'Run'} · retry` } : runCfg0;
+  const runCfg = breeders ? { ...runCfg0b, count: breeders.length, name: `${config?.name ?? "Run"} · ${body.retryOf ? 'retry · ' : ''}${plural(breeders.length, 'breeder')}` } : runCfg0b;
   if (!allowedBrowser(runCfg.browserChannel)) throw browserNotAllowed();
 
   // test data entered by the user: one valid, not-yet-used row per run
@@ -597,7 +614,10 @@ app.post('/api/runs', h((req) => {
     if (breeders && rows.length < breeders.length)
       throw bad(`"${ds.name}" has ${plural(rows.length, 'row')} ready to run, but ${plural(breeders.length, 'breeder')} were picked - add rows, or pick fewer breeders`);
     // no run count for test data: every unused row runs (a breeder run: one row per picked breeder)
-    records = dryRun ? rows.slice(0, 1) : breeders ? rows.slice(0, breeders.length) : rows;
+    // a retry takes the failed run's own row again (unless it got used meanwhile), else the next free one
+    const same = retryRecordId ? ds.records.find((x) => x.id === retryRecordId && x.status !== 'used' && !busy.has(x.id)) : undefined;
+    if (same) rows = [same, ...rows.filter((x) => x.id !== same.id)];
+    records = dryRun || body.retryOf ? rows.slice(0, 1) : breeders ? rows.slice(0, breeders.length) : rows;
     dataset = { id: ds.id, name: ds.name };
   }
 

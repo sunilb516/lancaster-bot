@@ -260,6 +260,8 @@ export class BatchRunner {
   private runProxy = new Map<number, { proxy: PwProxy; label: string }>();
   /** how often each run was started over by the bot because the "Join" pop-up didn't open */
   private joinRestarts = new Map<number, number>();
+  /** runs started over because the site didn't load (twice at most, each with the next proxy) */
+  private loadRestarts = new Map<number, number>();
   private directExit?: Promise<ExitIp | undefined>;
 
   private ctlFor(index: number) {
@@ -1135,6 +1137,17 @@ export class BatchRunner {
             const banner = await dismissConsentBanner(page);
             if (banner) push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `a cookie / consent banner was in the way - ${banner} it` });
             continue; // same i → try once more, with the longer wait
+          }
+          // the site didn't load at all (slow / dead proxy exit): start over in a fresh browser with the next proxy
+          if (!manualStep && step.action === 'goto' && /timeout|net::ERR_/i.test((e as Error).message)) {
+            const n = (this.loadRestarts.get(run.index) ?? 0) + 1;
+            if (n <= 2) {
+              this.loadRestarts.set(run.index, n);
+              const why = (e as Error).message.split('\n')[0].replace(/^page\.goto:\s*/, '');
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `the site didn't load (${why}) - starting over with the next proxy (${n}/2)` });
+              this.log(`Run #${run.index + 1}: site didn't load - restarting with the next proxy (${n}/2)`, run.index);
+              throw new RestartRun('next', `the site didn't load (${why}) - started over (${n}/2)`);
+            }
           }
           if (!manualStep && step.field === 'otp' && triedCodes.size && !this.isHeadless() && /No verification code arrived/.test((e as Error).message)) {
             push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: (e as Error).message.split('\n')[0] });

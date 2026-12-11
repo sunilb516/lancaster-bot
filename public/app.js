@@ -1817,7 +1817,11 @@ function runRow(r) {
     <td class="cell-err">${r.failedStep !== undefined ? `<b>Step ${r.failedStep + 1}:</b> ` : ''}${esc(r.error ?? '')}${
       !r.error && r.note ? `<span style="color:var(--warn, #d97706)" title="${esc(r.note)}">${icon('info', 13)} ${esc(dryStopShort(r))}</span>` : ''
     }</td>
-    <td class="ops"><span style="display:inline-flex;gap:4px">${r.screenshot ? `<a class="btn ghost tiny" href="/shots/${esc(r.screenshot)}" target="_blank" onclick="event.stopPropagation()" title="Screenshot of the final page">${icon('image', 13)}Shot</a>` : ''}${
+    <td class="ops"><span style="display:inline-flex;gap:4px">${
+      (r.status === 'failed' || r.status === 'stopped') && !S.batch?.dryRun && S.batch?.configId
+        ? btn('retryRun', 'Retry', { cls: 'tiny', ic: 'refresh', title: r.breeder ? `Run this again for ${r.breeder.name} - a new run, same bot setup` : 'Run this again - a new run, same bot setup (same test-data row if it is still unused)', attrs: `data-idx="${r.index}"` })
+        : ''
+    }${r.screenshot ? `<a class="btn ghost tiny" href="/shots/${esc(r.screenshot)}" target="_blank" onclick="event.stopPropagation()" title="Screenshot of the final page">${icon('image', 13)}Shot</a>` : ''}${
       r.status !== 'pending' ? btn('copyReport', 'Report', { cls: 'ghost tiny', ic: 'copy', title: 'Copy a troubleshooting report for this run (steps, selectors, what was on the page) - personal data removed', attrs: `data-idx="${r.index}"` }) : ''
     }</span></td>
   </tr>`;
@@ -2500,6 +2504,19 @@ const ACT = {
     S.expanded = new Set();
     if (S.tab !== 'runs') setTab('runs');
     else render();
+  },
+  retryRun: async (el, ev) => {
+    ev?.stopPropagation?.();
+    const b = S.batch;
+    if (!b) return;
+    el.disabled = true;
+    try {
+      await startBatch({ retryOf: { batchId: b.id, index: Number(el.dataset.idx) } });
+      toast('Started the retry run');
+    } catch (e) {
+      toast(e.message, true);
+      el.disabled = false;
+    }
   },
   copyReport: async (el) => {
     const r = await fetch(`/api/runs/${S.batch.id}/report/${el.dataset.idx}`);

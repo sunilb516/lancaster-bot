@@ -817,7 +817,16 @@ export async function executeStep(ctx: ExecContext, step: Step): Promise<string 
   switch (step.action) {
     case 'goto': {
       const url = resolveUrl(step.url, ctx.siteUrl);
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.max(timeoutMs, 30000) });
+      // a slow proxy: the first try may time out with nothing on screen - one more try; a page that did arrive
+      // but is still loading its extras is used as it is
+      const go = (ms: number) => page.goto(url, { waitUntil: 'domcontentloaded', timeout: ms });
+      try {
+        await go(Math.max(timeoutMs, 45_000));
+      } catch (e) {
+        if (!/timeout/i.test((e as Error).message)) throw e;
+        const arrived = page.url() !== 'about:blank' && (await page.locator('body *').count().catch(() => 0)) > 10;
+        if (!arrived) await go(45_000);
+      }
       await waitForPageReady(page, timeoutMs);
       // a cookie / consent banner loads with the page and covers it - close it before the first step needs the page
       // (one that shows up a bit later is closed by the next click step)
