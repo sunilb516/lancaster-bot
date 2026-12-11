@@ -1016,3 +1016,5 @@ td .ipick-btn { min-height: 30px; padding: 4px 8px; font-size: 13px; }
 .ab-card { content-visibility: auto; contain-intrinsic-size: auto 300px; }
 .ab-img.ok .ab-art { display: none; }
 .ab-img img { background: var(--bg-muted); }
+.ab-phone-wrap{display:inline-flex;gap:4px;align-items:center}
+.chip.ab-sync-bad{color:var(--bad);border-color:currentColor}

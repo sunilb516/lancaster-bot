@@ -158,6 +158,25 @@ export async function newBreeders(o: { date?: string; source?: Source } = {}) {
   return r.json;
 }
 
+// ---------- phone sync: a number read from the breeder's profile goes back to the portal ----------
+
+export type PhoneSync = { result: 'saved' | 'already_had_phone'; phone_number: string | null };
+
+/** POST /api/new-breeders/phone - the portal fills the breeder's phone only when it's still empty.
+ *  Throws (with the portal's message) when it can't be saved. */
+export async function savePhone(breederId: number, phone: string, profileUrl: string): Promise<PhoneSync> {
+  await ensureLoaded();
+  if (!user) throw bad('Sign in to Airbreed first', 401);
+  const r = await request('POST', '/api/new-breeders/phone', { json: { breeder_id: breederId, phone, profile_url: profileUrl } });
+  if (r.status === 401) {
+    clear();
+    throw bad('Airbreed login expired - sign in again', 401);
+  }
+  if (r.status !== 200 || !r.json?.result) throw bad(`Airbreed portal: ${r.json?.error ?? `error ${r.status}`}`, 502);
+  void saveSession();
+  return { result: r.json.result === 'saved' ? 'saved' : 'already_had_phone', phone_number: r.json.phone_number ?? null };
+}
+
 // ---------- one breeder's listings, in full (for the puppy hover card) ----------
 
 export interface ListingDetail {

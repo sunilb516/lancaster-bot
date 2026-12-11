@@ -361,11 +361,20 @@ export interface BreederVisit {
   at: string;
   batchId: string;
   email?: string;
+  /** the number read from the profile's "Call" pop-up; null = the profile has no "Call" button */
+  phone?: string | null;
+  phones?: string[]; // every number the pop-up listed (phone is the first)
+  /** sending it to Airbreed: saved, the portal already had one, or failed (error) */
+  sync?: 'saved' | 'already_had_phone' | 'failed';
+  syncError?: string;
+  portalPhone?: string | null; // the number Airbreed keeps for the breeder after the sync
 }
 
 export interface RunResult {
   breeder?: BreederTarget; // breeder runs: the breeder this run is for
   breederVisitedAt?: string; // when its profile was opened (after the account was made)
+  /** breeder runs: the phone read from the profile (null = no "Call" button on it) and its sync to Airbreed */
+  breederPhone?: { phone: string | null; phones: string[]; sync?: 'saved' | 'already_had_phone' | 'failed'; syncError?: string; portalPhone?: string | null };
   accountMadeAt?: string; // breeder runs: the account was made (the profile visit comes after)
   diag?: PageDiag; // what the page looked like when a step failed
   note?: string; // not an error, but worth knowing (e.g. a dry run that stopped with steps left untested)

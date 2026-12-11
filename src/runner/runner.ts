@@ -75,6 +75,51 @@ import { stealthScript } from './stealth';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
 import { otpOverridden, waitForOtp } from '../otp';
 import { createOne } from '../tempmail';
+/** a US number as +1XXXXXXXXXX (null when it isn't 10 digits) */
+function usPhone(s: string) {
+  let d = String(s || '').replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('1')) d = d.slice(1);
+  return d.length === 10 ? `+1${d}` : null;
+}
+
+/** Breeder profile: press its "Call" button and read the numbers from the "Phone details" pop-up
+ *  (its tel:/sms: links, or the numbers written in it). hasCall false = the profile has no "Call" button. */
+async function readBreederPhone(page: Page, waitMs = 8000): Promise<{ hasCall: boolean; phones: string[] }> {
+  const call = page
+    .getByRole('button', { name: /^\s*call\s*$/i })
+    .or(page.locator('a:not([href^="tel:"]):not([href^="sms:"])').filter({ hasText: /^\s*call\s*$/i }))
+    .first();
+  const until = Date.now() + waitMs;
+  let seen = false;
+  while (Date.now() < until) {
+    if (await call.isVisible().catch(() => false)) {
+      seen = true;
+      break;
+    }
+    await page.waitForTimeout(300);
+  }
+  if (!seen) return { hasCall: false, phones: [] };
+  await call.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+  await call.click({ timeout: 6000 }).catch(() => call.evaluate((el) => (el as HTMLElement).click()));
+  const links = page.locator('a[href^="tel:"], a[href^="sms:"]');
+  const phones: string[] = [];
+  const add = (s: string) => {
+    const p = usPhone(s);
+    if (p && !phones.includes(p)) phones.push(p);
+  };
+  for (const end = Date.now() + 10_000; Date.now() < end && !phones.length; ) {
+    const hrefs = await links.evaluateAll((els) => els.map((e) => e.getAttribute('href') || '')).catch(() => [] as string[]);
+    for (const h of hrefs) add(h.replace(/^(tel|sms):/i, '').split(/[?;,]/)[0]);
+    if (!phones.length) {
+      const text = await page.locator('[role="dialog"]:visible').allInnerTexts().catch(() => [] as string[]);
+      for (const m of text.join('\n').match(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/g) ?? []) add(m);
+    }
+    if (!phones.length) await page.waitForTimeout(400);
+  }
+  await page.keyboard.press('Escape').catch(() => {}); // close the pop-up
+  return { hasCall: true, phones };
+}
+
 import { claimMailbox, findMailbox, primeMailbox, holdMailbox as holdInbox, isClaimed, markMailboxUsed as markInboxUsed, releaseMailbox as releaseInbox, sourceLabel, type MailSource } from '../mailboxes';
 
 export type Emit = (type: string, data: unknown) => void;
@@ -100,7 +145,9 @@ export interface StartOptions {
   /** breeder runs: one run per breeder; after the flow succeeds the run opens that breeder's profile */
   breeders?: BreederTarget[];
   /** called when a breeder run succeeded (its profile was opened) */
-  onBreederDone?: (breeder: BreederTarget, batchId: string, email: string | undefined) => void;
+  onBreederDone?: (breeder: BreederTarget, batchId: string, email: string | undefined, phone?: RunResult['breederPhone']) => void;
+  /** breeder runs: send the number read from the profile to Airbreed (throws when it can't be saved) */
+  syncPhone?: (breeder: BreederTarget, phone: string) => Promise<{ result: 'saved' | 'already_had_phone'; phone_number: string | null }>;
   /** "Switch email" in the live panel on a run that uses a test-data row: the row gets the new address */
   onEmailSwitched?: (recordId: string, from: string, to: string) => void;
   /** called after each real (non-dry) run that used a test-data row */
@@ -1381,6 +1428,42 @@ export class BatchRunner {
           stayed += 200;
         }
         push({ stepIndex: last, action: 'goto', field: 'none', status: 'rule', message: `opened ${target.name}'s profile and stayed 3 s`, ms: Date.now() - t0 });
+
+        // the breeder's phone: "Call" → "Phone details" pop-up → the number, sent back to Airbreed
+        if (this.stopped) throw new Error('Stopped');
+        this.live(run, `Looking for ${target.name}'s phone…`);
+        const t1 = Date.now();
+        const got = await readBreederPhone(page);
+        if (!got.hasCall) {
+          run.breederPhone = { phone: null, phones: [] };
+          run.note = 'No phone available - the profile has no "Call" button';
+          push({ stepIndex: last, action: 'click', field: 'none', status: 'rule', message: 'no "Call" button on the profile - no phone available', ms: Date.now() - t1 });
+          this.log(`Run #${run.index + 1}: ${target.name} - no phone available (no "Call" button)`, run.index);
+        } else if (!got.phones.length) {
+          run.failedStep = last;
+          throw new Error(`Pressed "Call" on ${target.name}'s profile but couldn't read a phone number from the pop-up`);
+        } else {
+          const phone = got.phones[0];
+          run.breederPhone = { phone, phones: got.phones };
+          push({ stepIndex: last, action: 'click', field: 'none', status: 'ok', message: `phone ${got.phones.join(', ')} read from the "Call" pop-up`, ms: Date.now() - t1 });
+          this.live(run, `Saving ${phone} to Airbreed…`);
+          try {
+            if (!this.opts.syncPhone) throw new Error('phone sync is not available here');
+            const r = await this.opts.syncPhone(target, phone);
+            run.breederPhone.sync = r.result;
+            run.breederPhone.portalPhone = r.phone_number;
+            const msg = r.result === 'saved' ? `phone ${phone} saved to Airbreed` : `Airbreed already had ${r.phone_number ?? 'a number'} for this breeder - kept that one`;
+            push({ stepIndex: last, action: 'click', field: 'none', status: 'ok', message: msg });
+            this.log(`Run #${run.index + 1}: ${target.name} - ${msg}`, run.index);
+          } catch (e) {
+            // the number is kept with the breeder's record - "Sync" on the Breeders screen tries again
+            run.breederPhone.sync = 'failed';
+            run.breederPhone.syncError = (e as Error).message.split('\n')[0];
+            run.note = `Phone ${phone} found but not saved to Airbreed: ${run.breederPhone.syncError}`;
+            push({ stepIndex: last, action: 'click', field: 'none', status: 'rule', message: `phone ${phone} not saved to Airbreed: ${run.breederPhone.syncError}` });
+            this.log(`Run #${run.index + 1}: ${target.name} - phone ${phone} NOT saved to Airbreed: ${run.breederPhone.syncError}`, run.index);
+          }
+        }
       }
       run.status = dryRun ? 'dry-run-ok' : 'success';
     } catch (e) {
@@ -1465,7 +1548,7 @@ export class BatchRunner {
       } else releaseInbox(run.identity!.email);
       if (run.breeder && run.status === 'success' && run.breederVisitedAt) {
         try {
-          this.opts.onBreederDone?.(run.breeder, this.batch.id, run.identity?.email);
+          this.opts.onBreederDone?.(run.breeder, this.batch.id, run.identity?.email, run.breederPhone);
         } catch {
           /* only a record of it */
         }

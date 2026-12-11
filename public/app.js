@@ -4342,7 +4342,7 @@ function abCard(b) {
       </div>
     </header>
     <div class="ab-row">
-      ${phone ? `<button class="chip mono" data-act="tmCopy" data-text="${esc(phone)}" title="Copy phone">${icon('copy', 12)} ${esc(abPhone(phone))}</button>` : '<span class="ab-nophone">No phone</span>'}
+      ${abPhoneCell(b)}
       <span class="ab-call ${b.last_call_status ? '' : 'never'}" title="${esc(b.last_call_at ? fmtTime(b.last_call_at) : '')}">${esc(abCallLabel(b.last_call_status))}${b.last_call_at ? ` · ${esc(ago(b.last_call_at))}` : ''}${b.last_caller ? ` · ${esc(b.last_caller)}` : ''}</span>
       ${url ? `<span class="grow"></span>${iconBtn('tmCopy', 'link', 'Copy profile link', 'ghost tiny', `data-text="${esc(url)}"`)}` : ''}
     </div>
@@ -4377,7 +4377,7 @@ function abLine(b) {
       <div class="ab-title">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" title="Open the breeder's profile">${esc(b.display_name || 'Unnamed breeder')}</a>` : `<b>${esc(b.display_name || 'Unnamed breeder')}</b>`}<span class="pill ${b.is_new ? 'success' : 'running'}">${b.is_new ? 'New' : 'Updated'}</span>${abDoneBadge(b)}</div>
       <div class="ab-meta">${[b.city, b.state_code].filter(Boolean).length ? `<span>${esc([b.city, b.state_code].filter(Boolean).join(', '))}</span>` : ''}${breeds.length ? `<span title="${esc(breeds.join(', '))}">${esc(breeds.slice(0, 2).join(', '))}${breeds.length > 2 ? ` +${breeds.length - 2}` : ''}</span>` : ''}</div>
     </div>
-    <div>${phone ? `<button class="chip mono" data-act="tmCopy" data-text="${esc(phone)}" title="Copy phone">${icon('copy', 12)} ${esc(abPhone(phone))}</button>` : '<span class="ab-nophone">No phone</span>'}</div>
+    <div>${abPhoneCell(b)}</div>
     <div class="ab-call ${b.last_call_status ? '' : 'never'}" title="${esc([b.last_call_at ? fmtTime(b.last_call_at) : '', b.last_caller || ''].filter(Boolean).join(' · '))}">${esc(abCallLabel(b.last_call_status))}${b.last_call_at ? `<div class="faint small">${esc(ago(b.last_call_at))}</div>` : ''}</div>
     <div class="ab-num">${esc(price || '–')}</div>
     <div class="ab-num"><b>${b.new_listings || 0}</b> new<div class="faint small">${b.active_listings || 0} active</div></div>
@@ -4518,6 +4518,20 @@ function abSelAllBox(shown) {
   const n = can.filter((b) => S.ab.sel.has(abKey(b))).length;
   const state = !can.length || !n ? '' : n === can.length ? 'on' : 'some';
   return `<button class="ab-cb ${state}" data-act="abSelAll" role="checkbox" aria-checked="${state === 'on' ? 'true' : state === 'some' ? 'mixed' : 'false'}" title="${state === 'on' ? 'Unselect the breeders shown' : 'Select every breeder shown'}" ${can.length ? '' : 'disabled'}>${state === 'on' ? icon('check', 12) : state === 'some' ? '<i></i>' : ''}</button>`;
+}
+/** the breeder's phone: Airbreed's, else the one its bot run read from the profile (with how its sync went) */
+function abPhoneCell(b) {
+  const chip = (p, extra = '') => `<button class="chip mono" data-act="tmCopy" data-text="${esc(p)}" title="Copy phone${extra ? ` - ${esc(extra)}` : ''}">${icon('copy', 12)} ${esc(abPhone(p))}</button>`;
+  const phone = String(b.phone_number || '').trim();
+  if (phone) return chip(phone);
+  const v = S.ab.visits.get(String(b.id));
+  if (v?.phone) {
+    if (v.sync === 'failed')
+      return `<span class="ab-phone-wrap">${chip(v.phone, 'read by the bot run')}<button class="chip ab-sync-bad" data-act="abSync" data-id="${esc(String(b.id))}" title="${esc(`Not saved to Airbreed: ${v.syncError || 'unknown error'} - click to try again`)}">${icon('refresh', 11)} Sync</button></span>`;
+    return chip(v.portalPhone || v.phone, v.sync === 'already_had_phone' ? 'Airbreed already had this number' : 'read by the bot run and saved to Airbreed');
+  }
+  if (v && v.phone === null) return '<span class="ab-nophone" title="The bot run found no &quot;Call&quot; button on the profile">No phone available</span>';
+  return '<span class="ab-nophone">No phone</span>';
 }
 function abDoneBadge(b) {
   const v = S.ab.visits.get(String(b.id));
@@ -4789,6 +4803,20 @@ Object.assign(ACT, {
   },
   abSelClear: () => {
     S.ab.sel.clear();
+    abRedrawResults();
+  },
+  abSync: async (el) => {
+    const id = el.dataset.id;
+    el.disabled = true;
+    try {
+      const v = await api('POST', `/api/airbreed/visits/${encodeURIComponent(id)}/sync`);
+      S.ab.visits.set(String(id), v);
+      toast(v.sync === 'saved' ? `Phone ${abPhone(v.phone)} saved to Airbreed` : `Airbreed already had ${abPhone(v.portalPhone || v.phone)} - kept that one`);
+    } catch (e) {
+      const v = S.ab.visits.get(String(id));
+      if (v) S.ab.visits.set(String(id), { ...v, sync: 'failed', syncError: e.message });
+      toast(`Not saved to Airbreed: ${e.message}`, true);
+    }
     abRedrawResults();
   },
   abCfgPick: (el) => {

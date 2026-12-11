@@ -353,6 +353,18 @@ app.get('/api/thumb', h(async (req, res) => {
   res.type(t.type === 'image/*' ? 'application/octet-stream' : t.type).sendFile(t.file);
 }));
 app.delete('/api/airbreed/visits/:id', h((req) => breederVisits.remove(param(req, 'id'))));
+// send a breeder's phone (read by its run) to Airbreed again, after the sync failed
+app.post('/api/airbreed/visits/:id/sync', h(async (req) => {
+  const v = breederVisits.get(param(req, 'id'));
+  if (!v?.phone) throw Object.assign(new Error('No phone to sync for this breeder'), { status: 400 });
+  try {
+    const r = await airbreed.savePhone(Number(v.id), v.phone, v.url);
+    return breederVisits.upsert({ ...v, sync: r.result, syncError: undefined, portalPhone: r.phone_number });
+  } catch (e) {
+    breederVisits.upsert({ ...v, sync: 'failed', syncError: (e as Error).message });
+    throw e;
+  }
+}));
 app.get('/api/airbreed/listings', h((req) => airbreed.breederListings(Number(req.query.breeder), String(req.query.name ?? ''))));
 app.get('/api/airbreed/breeders', h((req) => airbreed.newBreeders({ date: req.query.date ? String(req.query.date) : undefined, source: String(req.query.source ?? 'lancaster') as airbreed.Source })));
 
@@ -595,7 +607,12 @@ app.post('/api/runs', h((req) => {
       onRecordDone: dataset ? recordDone(dataset.id) : undefined,
       onEmailSwitched: dataset ? rowEmailSwitched(dataset.id) : undefined,
       breeders,
-      onBreederDone: (b, batchId, email) => breederVisits.upsert({ id: String(b.id), name: b.name, url: b.url, at: new Date().toISOString(), batchId, email }),
+      onBreederDone: (b, batchId, email, ph) =>
+        breederVisits.upsert({
+          id: String(b.id), name: b.name, url: b.url, at: new Date().toISOString(), batchId, email,
+          ...(ph ? { phone: ph.phone, phones: ph.phones, sync: ph.sync, syncError: ph.syncError, portalPhone: ph.portalPhone } : {}),
+        }),
+      syncPhone: (b, phone) => airbreed.savePhone(b.id, phone, b.url),
       keepOpenMs: dryRun ? 10 * 60_000 : 0, // a dry run's window stays open until you close it (max 10 min)
     },
     emit,
