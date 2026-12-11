@@ -70,7 +70,8 @@ const MAX_JOIN_RESTARTS = 3;
 const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`, r);
 import { installFlashCatcher } from './executor';
 import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismissConsentBanner, executeStep, handleProvinceGate, isEndRule, JOIN_BUTTON, PROVINCE_GATE_CHOICE, waitForJoinOpened, matchRuleNow, waitForPageReady, watchNetwork, type StepSignal } from './executor';
-import { nextFingerprint } from './fingerprint';
+import { fitToExit, localTimeZone, nextFingerprint } from './fingerprint';
+import { stealthScript } from './stealth';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
 import { waitForOtp } from '../otp';
 import { claimInbox, createOne, findInbox, holdInbox, isClaimed, markInboxUsed, releaseInbox } from '../tempmail';
@@ -559,6 +560,10 @@ export class BatchRunner {
   private trackSeen(run: RunResult, page: Page) {
     // plain-text script: build tools can't rewrite it (see collectPageDiag)
     const js = `(() => ({
+      memory: navigator.deviceMemory,
+      webdriver: navigator.webdriver,
+      gpu: (() => { try { const g = document.createElement('canvas').getContext('webgl'); const e = g && g.getExtension('WEBGL_debug_renderer_info'); return e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)) : ''; } catch (e) { return ''; } })(),
+      canvas: (() => { try { const c = document.createElement('canvas'); c.width = 220; c.height = 40; const x = c.getContext('2d'); x.textBaseline = 'top'; x.font = '16px Arial'; x.fillStyle = '#f60'; x.fillRect(110, 2, 60, 20); x.fillStyle = '#069'; x.fillText('Lancaster fingerprint 1', 2, 14); const s = c.toDataURL(); let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return (h >>> 0).toString(16).padStart(8, '0'); } catch (e) { return ''; } })(),
       userAgent: navigator.userAgent,
       platform: navigator.platform,
       language: navigator.language,
@@ -569,13 +574,16 @@ export class BatchRunner {
       cores: navigator.hardwareConcurrency,
       colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
     }))()`;
-    void Promise.race([page.evaluate<SeenFingerprint>(js), new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))])
-      .then((seen) => {
-        if (!seen) return;
-        run.seen = seen;
-        this.live(run);
-      })
-      .catch(() => {});
+    const read = () =>
+      void Promise.race([page.evaluate<SeenFingerprint>(js), new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))])
+        .then((seen) => {
+          if (!seen || page.isClosed()) return;
+          run.seen = seen;
+          this.live(run);
+        })
+        .catch(() => {});
+    // once the first real page has loaded: that's where the run's fingerprint script is in place
+    page.once('load', read);
   }
 
   private trackExitIp(run: RunResult, page: Page) {
@@ -664,6 +672,18 @@ export class BatchRunner {
     if (this.stopped || this.lastEndedByYou) this.emit('ui', { hideLive: true, batchId: this.batch.id });
   }
 
+  /** a new random fingerprint for one run (direct connection: this PC's clock, as the site sees this PC's IP) */
+  private newFingerprint(used: Set<string>) {
+    const { config, dryRun } = this.opts;
+    return nextFingerprint(used, {
+      headed: dryRun || !config.headless,
+      engine: this.browser?.browserType().name() === 'firefox' ? 'firefox' : 'chromium',
+      // proxy: the expected exit country to start with (made exact once the exit IP is known); direct: this PC's clock
+      timezoneId: this.opts.network === 'proxy' ? undefined : localTimeZone(),
+      country: this.opts.network === 'proxy' ? this.opts.proxy?.expectCountry.trim() || undefined : undefined,
+    });
+  }
+
   private counts() {
     const c: Record<string, number> = {};
     for (const r of this.batch.runs) c[r.status] = (c[r.status] ?? 0) + 1;
@@ -683,9 +703,10 @@ export class BatchRunner {
       run.recordId = record?.id;
       needInbox = !record;
       if (record) holdInbox(record.email);
-      run.fingerprint = nextFingerprint(used, { headed: dryRun || !config.headless });
+      run.fingerprint = this.newFingerprint(used);
     } else {
-      // start over: nothing of the attempt before counts against this one
+      // start over: nothing of the attempt before counts against this one - a new fingerprint too
+      run.fingerprint = this.newFingerprint(used);
       Object.assign(run, { error: undefined, failedStep: undefined, handover: undefined, waiting: false, diag: undefined, note: undefined, exit: undefined, seen: undefined });
       run.log.push({ ms: 0, stepIndex: 0, action: 'goto', field: 'none', status: 'rule', message: `${why} - fresh browser, ${again === 'next' ? 'next proxy' : 'same proxy'}` });
     }
@@ -706,18 +727,23 @@ export class BatchRunner {
         await context.close().catch(() => {});
         this.contexts.delete(context);
       }
+      const headlessChrome = this.browser!.browserType().name() === 'chromium' && this.isHeadless();
       const creating = this.browser!.newContext({
         viewport: fp.viewport,
         deviceScaleFactor: fp.deviceScaleFactor,
         locale: fp.locale,
         timezoneId: fp.timezoneId,
         colorScheme: fp.colorScheme,
+        // headless Chromium says "HeadlessChrome/…" in its user agent: say "Chrome/…" like a normal window
+        userAgent: headlessChrome ? `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${this.browser!.version().split('.')[0]}.0.0.0 Safari/537.36` : undefined,
         proxy,
       });
       // a browser that died can leave this waiting for ever - Stop must still end the run
       const c = await Promise.race([creating, this.stopSignal.then((): never => { throw new Error('Stopped'); })]);
       this.contexts.add(c);
       context = c;
+      // this run's fingerprint, applied inside every page before the site's own scripts
+      await c.addInitScript(stealthScript(fp, { headlessChrome })).catch(() => {});
       await installFlashCatcher(c, flashRules, (id) => {
         if (flashed.has(id)) return;
         flashed.set(id, Date.now());
@@ -732,6 +758,7 @@ export class BatchRunner {
       closed.catch(() => {});
       const p = await Promise.race([c.newPage(), closed]);
       p.setDefaultTimeout(config.stepTimeoutMs);
+      await clearSiteData(c, p, site.url);
       openedPage = p;
       return p;
     };
@@ -1471,6 +1498,14 @@ export class BatchRunner {
       const page = await openContext(picked.proxy);
       if (!cfg.checkExit) {
         this.log(`Run #${n}: via proxy ${picked.label}`, run.index);
+        // the exit isn't checked, but the fingerprint should still match where the IP is: look it up (never fatal)
+        const info = await lookupExit(async (u) => (await page.context().request.get(u, { timeout: 12000 })).json()).catch(() => null);
+        if (info) Object.assign(run.proxy, { ip: info.ip, country: info.country, city: info.city });
+        if (info && run.fingerprint && fitToExit(run.fingerprint, info)) {
+          this.log(`Run #${n}: time zone ${run.fingerprint.timezoneId}, language ${run.fingerprint.locale} - to match the proxy IP (${[info.city, info.country].filter(Boolean).join(', ')})`, run.index);
+          this.save();
+          return await openContext(picked.proxy);
+        }
         return page;
       }
       try {
@@ -1480,6 +1515,12 @@ export class BatchRunner {
         if (recentExitIps.has(info.ip) && a < tries) throw new Error(`same IP as a run just before (${info.ip})`);
         recentExitIps.remember(info.ip, keep);
         this.log(`Run #${n}: via proxy ${picked.label} → ${info.ip} ${[info.city, info.region, info.country].filter(Boolean).join(', ')}`, run.index);
+        // the page's clock and language should match where the IP is: open the context again with them
+        if (run.fingerprint && fitToExit(run.fingerprint, info)) {
+          this.log(`Run #${n}: time zone ${run.fingerprint.timezoneId}, language ${run.fingerprint.locale} - to match the proxy IP`, run.index);
+          this.save();
+          return await openContext(picked.proxy);
+        }
         this.save();
         return page;
       } catch (e) {
@@ -1488,6 +1529,32 @@ export class BatchRunner {
       }
     }
     throw new Error(`Proxy check failed: ${lastErr}`);
+  }
+}
+
+/**
+ * Before every run (and every restart): no cookies, cache or saved data of the site. A new browser context
+ * already starts empty; this makes sure of it - cookies and permissions, and on Chrome / Edge the HTTP cache
+ * and the site's storage (local storage, IndexedDB, service workers, cache storage). Never fails the run.
+ */
+async function clearSiteData(c: BrowserContext, p: Page, siteUrl: string) {
+  await c.clearCookies().catch(() => {});
+  await c.clearPermissions().catch(() => {});
+  if (c.browser()?.browserType().name() !== 'chromium') return; // Firefox / Camoufox: the fresh context is all there is
+  try {
+    const cdp = await c.newCDPSession(p);
+    await cdp.send('Network.clearBrowserCache').catch(() => {});
+    await cdp.send('Network.clearBrowserCookies').catch(() => {});
+    let origin = '';
+    try {
+      origin = new URL(siteUrl).origin;
+    } catch {
+      /* no usable site address */
+    }
+    if (origin) await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' }).catch(() => {});
+    await cdp.detach().catch(() => {});
+  } catch {
+    /* clearing is a safety net only */
   }
 }
 

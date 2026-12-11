@@ -1537,7 +1537,7 @@ function configForm() {
         <label class="field"><span class="label">Site</span><select data-cfg="siteId">${opts(S.sites, c.siteId)}</select></label>
         <label class="field"><span class="label">Flow</span><select data-cfg="flowId">${flowsForSite.length ? opts(flowsForSite, c.flowId) : '<option value="">No flows for this site</option>'}</select></label>
       </div>`)}
-      ${setting('Execution', `Every run opens a fresh, isolated browser profile. ${cat.fingerprintsUsed} of ${cat.fingerprintPoolSize} profile combinations used so far.`, `<div class="grid3">
+      ${setting('Execution', `Every run opens a fresh, isolated browser with its own random fingerprint (window, screen, CPU, memory, graphics card, canvas / WebGL / audio, time zone matched to the IP). ${cat.fingerprintsUsed.toLocaleString()} made so far, never the same twice.`, `<div class="grid3">
         ${
           c.dataSource === 'dataset'
             ? `<div class="field"><span class="label">Runs</span><div class="runs-auto">${c.datasetId ? `<b>${plural(dsReady(c), 'run')}</b><br><span class="faint small">one per unused test-data row</span>` : '<span class="faint">Choose a test-data set below</span>'}</div><div class="cell-hint">Breeder runs use one row per breeder you pick.</div></div>`
@@ -3016,9 +3016,12 @@ function liveFingerprint(d, r) {
     <summary>Browser fingerprint <span class="faint">· new for every run</span></summary>
     <dl class="ld-facts">
       <dt>Browser</dt><dd>${esc(browserName)}${ver ? ` <span class="faint">· ${esc(ver)}</span>` : ''}${d.network === 'proxy' ? ' <span class="faint">· via proxy</span>' : ''}</dd>
-      ${seen ? `<dt>System</dt><dd>${esc(uaOs(seen.userAgent) || seen.platform || '-')}${seen.cores ? ` <span class="faint">· ${seen.cores} CPU cores</span>` : ''}</dd>` : ''}
+      ${seen ? `<dt>System</dt><dd>${esc(uaOs(seen.userAgent) || seen.platform || '-')}${seen.cores ? ` <span class="faint">· ${seen.cores} CPU cores</span>` : ''}${seen.memory ? ` <span class="faint">· ${seen.memory} GB</span>` : ''}</dd>` : ''}
+      ${seen?.gpu || fp?.gpu ? row('Graphics', fp?.gpu?.renderer.replace(/^ANGLE \((.*?), (.*?) Direct3D.*$/, '$2'), seen?.gpu?.replace(/^ANGLE \((.*?), (.*?) Direct3D.*$/, '$2')) : ''}
+      ${seen?.canvas ? `<dt>Canvas</dt><dd class="mono small">${esc(seen.canvas)} <span class="faint">· differs every run</span></dd>` : ''}
+      ${seen && seen.webdriver ? `<dt>Automation</dt><dd class="ld-fp-diff">${icon('alert', 12)} the site sees navigator.webdriver</dd>` : ''}
       ${row('Window', vp && fp ? `${vp} @${fp.deviceScaleFactor}x` : '', seenVp && seen ? `${seenVp} @${seen.dpr}x` : undefined)}
-      ${seen?.screen ? `<dt>Screen</dt><dd>${esc(seen.screen.replace('x', '×'))}</dd>` : ''}
+      ${row('Screen', fp?.screen ? `${fp.screen.width}×${fp.screen.height}` : '', seen?.screen?.replace('x', '×'))}
       ${row('Language', fp?.locale, seen?.language)}
       ${row('Time zone', fp?.timezoneId, seen?.timeZone)}
       ${row('Theme', fp?.colorScheme, seen?.colorScheme)}

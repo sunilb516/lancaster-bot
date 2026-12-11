@@ -262,6 +262,13 @@ export interface FingerprintProfile {
   locale: string;
   timezoneId: string;
   colorScheme: 'light' | 'dark';
+  // what the page reports (stealth.ts) - optional: runs saved before these existed don't have them
+  seed?: number; // canvas / WebGL / audio noise of this run
+  cores?: number; // navigator.hardwareConcurrency
+  memory?: number; // navigator.deviceMemory (GB)
+  screen?: { width: number; height: number; availWidth: number; availHeight: number; colorDepth: number };
+  gpu?: { vendor: string; renderer: string }; // WebGL unmasked vendor / renderer
+  languages?: string[]; // navigator.languages
 }
 
 /** Browser details as a website reads them, collected from inside the run's page. */
@@ -275,6 +282,10 @@ export interface SeenFingerprint {
   dpr?: number;
   cores?: number;
   colorScheme?: 'light' | 'dark';
+  memory?: number;
+  gpu?: string; // WebGL renderer
+  canvas?: string; // short hash of a test drawing - differs between runs when the canvas noise works
+  webdriver?: boolean;
 }
 
 export type StepStatus = 'ok' | 'skipped' | 'failed' | 'would-submit' | 'not-reached' | 'rule';
@@ -309,6 +320,7 @@ export interface ExitIp {
   country?: string;
   city?: string;
   region?: string;
+  timezone?: string;
 }
 
 /** A form control seen on the page when a step failed (for the copyable run report; never its value). */

@@ -156,7 +156,7 @@ export async function launchBrowser(choice: string | undefined, launchOpts: Laun
   let lastErr: unknown;
   for (const ch of order) {
     try {
-      return await chromium.launch({ ...opts, channel: ch });
+      return await chromium.launch({ ...opts, channel: ch, ignoreDefaultArgs: ['--enable-automation'] });
     } catch (e) {
       lastErr = e;
       // only fall back when the browser simply isn't installed

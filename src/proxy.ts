@@ -22,6 +22,7 @@ export interface ExitInfo {
   city?: string;
   region?: string;
   org?: string;
+  timezone?: string; // e.g. America/Toronto - the run's clock is set to it
 }
 
 const decode = (s: string) => {
@@ -210,13 +211,13 @@ export async function lookupExit(get: JsonGet): Promise<ExitInfo> {
   let firstErr: unknown;
   try {
     const j = await get('https://ipinfo.io/json');
-    if (j?.ip) return { ip: j.ip, country: String(j.country ?? '').toUpperCase(), city: j.city, region: j.region, org: j.org };
+    if (j?.ip) return { ip: j.ip, country: String(j.country ?? '').toUpperCase(), city: j.city, region: j.region, org: j.org, timezone: j.timezone || undefined };
   } catch (e) {
     firstErr = e;
   }
   try {
     const j = await get('http://ip-api.com/json');
-    if (j?.query) return { ip: j.query, country: String(j.countryCode ?? '').toUpperCase(), city: j.city, region: j.regionName, org: j.org };
+    if (j?.query) return { ip: j.query, country: String(j.countryCode ?? '').toUpperCase(), city: j.city, region: j.regionName, org: j.org, timezone: j.timezone || undefined };
   } catch (e) {
     firstErr ??= e;
   }
