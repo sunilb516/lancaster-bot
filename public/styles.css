@@ -639,7 +639,7 @@ tr.open .caret { transform: rotate(90deg); }
 .card { background: transparent; padding: 0; }
 fieldset { border: 0; border-top: 1px solid var(--line-soft); padding: 20px 0 6px; margin: 0 0 10px; min-width: 0; }
 legend { font: 600 14px var(--font-display); padding: 0 10px 0 0; }
-label:not(.field):not(.check):not(.flag):not(.switch):not(.btn) { display: block; font-size: 12px; font-weight: 500; color: var(--fg-2); }
+label:not(.field):not(.check):not(.flag):not(.switch):not(.btn):not(.choice-card) { display: block; font-size: 12px; font-weight: 500; color: var(--fg-2); }
 label:not(.field):not(.check):not(.flag):not(.switch):not(.btn) > input:not([type=checkbox]):not([type=radio]),
 label:not(.field):not(.check):not(.flag):not(.switch):not(.btn) > select,
 label:not(.field):not(.check):not(.flag):not(.switch):not(.btn) > textarea { display: block; width: 100%; margin-top: 6px; }
@@ -996,3 +996,23 @@ td .ipick-btn { min-height: 30px; padding: 4px 8px; font-size: 13px; }
 .runs-auto { padding: 7px 2px 0; line-height: 1.45; }
 .ld-facts dd.ld-email { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ld-email .btn.tiny { padding: 2px 7px; }
+
+
+/* a choice between a few options in a dialog (e.g. Add unused inboxes) */
+.choice-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.choice-card { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.choice-card:hover { background: var(--bg-subtle); }
+.choice-card:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.choice-card input { margin: 0; flex: none; accent-color: var(--accent); }
+.choice-card .cc-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.choice-card .cc-title { font-weight: 600; color: var(--fg); }
+.choice-card .cc-note { font-size: 12px; color: var(--muted); }
+.choice-card .cc-count { font-size: 12px; font-weight: 600; color: var(--accent-fg); white-space: nowrap; }
+.choice-card .cc-count.none { color: var(--muted); font-weight: 500; }
+
+/* Breeders screen: smooth scrolling with many photos - rows / cards off screen aren't laid out or painted until
+   they come near, and the drawn placeholder face goes once the real photo is there */
+.ab-line:not(.ab-line-head) { content-visibility: auto; contain-intrinsic-size: auto 77px; }
+.ab-card { content-visibility: auto; contain-intrinsic-size: auto 300px; }
+.ab-img.ok .ab-art { display: none; }
+.ab-img img { background: var(--bg-muted); }

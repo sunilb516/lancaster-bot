@@ -111,7 +111,7 @@ export interface Rule {
 
 export interface DataSettings {
   /** tempmail: every run gets a new mail.tm inbox (needed to read the verification code); pattern: made-up address */
-  emailSource?: 'tempmail' | 'pattern';
+  emailSource?: 'tempmail' | 'outlook' | 'pattern';
   emailDomain: string;
   emailPattern: string; // tokens: {first} {last} {f} {l} {rand} {n} {yyyy}
   passwordMode: 'fixed' | 'random';
@@ -452,6 +452,25 @@ export interface Batch {
   /** a run over breeders picked on the Breeders tab: one run per breeder */
   breeders?: number;
   runs: RunResult[];
+}
+
+/** One of your own Outlook.com / Hotmail accounts (Outlook tab): mail is read off Outlook on the web, in its own browser profile. */
+export interface OutlookAccount {
+  id: string;
+  address: string;
+  /** DPAPI-encrypted JSON {password} - never sent to the screen */
+  secret: string;
+  /** new: added, not signed in yet · ready: mail can be read · error: sign in again */
+  status: 'new' | 'signing-in' | 'ready' | 'error';
+  error?: string;
+  signedInAt?: string;
+  createdAt: string;
+  lastChecked?: string;
+  count?: number;
+  unseen?: number;
+  /** set when a successful run used this address: runs and pickers skip it from then on */
+  usedAt?: string;
+  usedBy?: string;
 }
 
 /** A disposable inbox made on mail.tm (Temp mail tab). */

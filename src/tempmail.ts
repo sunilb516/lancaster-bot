@@ -365,14 +365,14 @@ export function codeFromWords(subject: string, text: string, html: string): stri
 }
 
 /** Likely verification codes: 4-8 digit numbers (not years / phone-number fragments when avoidable). */
-function findCodes(s: string) {
+export function findCodes(s: string) {
   const out = new Set<string>();
   for (const m of s.matchAll(/(?<![\d#+-])(\d{4,8})(?![\d-])/g)) if (!/^(19|20)\d\d$/.test(m[1])) out.add(m[1]);
   return [...out].slice(0, 5);
 }
 
 /** Links in the mail (verification / confirm links are usually among the first few). */
-function findLinks(text: string, html: string) {
+export function findLinks(text: string, html: string) {
   const out = new Set<string>();
   for (const m of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) if (/^https?:/i.test(m[1])) out.add(m[1].replace(/&amp;/g, '&'));
   for (const m of text.matchAll(/https?:\/\/[^\s<>"')\]]+/gi)) out.add(m[0]);
@@ -452,3 +452,4 @@ export function setInboxUsed(id: string, used: boolean) {
 
 /** What the screen sees: no token. */
 export const publicAccount = ({ token, ...a }: TempMailAccount) => a;
+export const publicList = () => tempMails.all().map(publicAccount).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

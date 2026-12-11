@@ -10,6 +10,9 @@ import { BatchRunner } from './runner/runner';
 import { describeProxy, hitRotateUrl, isPerRequestRotation, parseProxyList, pickProxy, testProxy, withSession } from './proxy';
 import { batches, breederVisits, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
 import * as tm from './tempmail';
+import * as ol from './outlook';
+import { unusedForPickers } from './mailboxes';
+import { thumb } from './thumbs';
 import { uniqueNames } from './names';
 import * as airbreed from './airbreed';
 import { batchCsv, batchXlsx } from './runExport';
@@ -342,6 +345,13 @@ app.get('/api/airbreed/session', h(() => airbreed.status()));
 app.post('/api/airbreed/login', h((req) => airbreed.login(String(req.body?.email ?? ''), String(req.body?.password ?? ''))));
 app.post('/api/airbreed/logout', h(() => airbreed.logout()));
 app.get('/api/airbreed/visits', h(() => breederVisits.all()));
+// Breeders screen: a puppy photo made as small as it is shown (fetched once, kept on disk)
+app.get('/api/thumb', h(async (req, res) => {
+  const t = await thumb(String(req.query.u ?? ''), Number(req.query.w) || 96);
+  if (!t) return void res.status(404).end();
+  res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+  res.type(t.type === 'image/*' ? 'application/octet-stream' : t.type).sendFile(t.file);
+}));
 app.delete('/api/airbreed/visits/:id', h((req) => breederVisits.remove(param(req, 'id'))));
 app.get('/api/airbreed/listings', h((req) => airbreed.breederListings(Number(req.query.breeder), String(req.query.name ?? ''))));
 app.get('/api/airbreed/breeders', h((req) => airbreed.newBreeders({ date: req.query.date ? String(req.query.date) : undefined, source: String(req.query.source ?? 'lancaster') as airbreed.Source })));
@@ -786,6 +796,24 @@ app.post('/api/tempmail/:id/used', h((req) => tm.publicAccount(tm.setInboxUsed(p
 app.get('/api/tempmail/:id/messages', h((req) => tm.messages(param(req, 'id'))));
 app.get('/api/tempmail/:id/messages/:mid', h((req) => tm.message(param(req, 'id'), param(req, 'mid'))));
 app.delete('/api/tempmail/:id', h((req) => tm.remove(param(req, 'id'), req.query.remote !== '0')));
+
+// ---------- Outlook (your own accounts, read off Outlook on the web in their own browser profiles) ----------
+app.get('/api/outlook', h(() => ({ accounts: ol.list(), signingIn: ol.signingInId() })));
+app.post('/api/outlook', h(async (req) => {
+  const out = await ol.addMany(String(req.body?.text ?? ''));
+  if (!out.added.length && !out.updated.length) throw bad(out.skipped.length ? `No account found in that text: put one "email password" on each line` : 'Paste at least one "email password" line');
+  return out;
+}));
+app.post('/api/outlook/signin', h((req) => ol.startSignIn((Array.isArray(req.body?.ids) ? req.body.ids : []).map(String))));
+app.post('/api/outlook/signin/cancel', h(() => ol.cancelAll()));
+app.post('/api/outlook/check-all', h(() => ol.checkAll()));
+app.post('/api/outlook/:id/used', h((req) => ol.setInboxUsed(param(req, 'id'), !!req.body?.used)));
+app.get('/api/outlook/:id/password', h(async (req) => ({ password: await ol.password(param(req, 'id')) })));
+app.get('/api/outlook/:id/messages', h((req) => ol.messages(param(req, 'id'))));
+app.get('/api/outlook/:id/messages/:mid', h((req) => ol.message(param(req, 'id'), param(req, 'mid'))));
+app.delete('/api/outlook/:id', h((req) => ol.remove(param(req, 'id'))));
+// pickers (test data, values dialog, switch email): every unused Temp mail inbox and signed-in Outlook account
+app.get('/api/mailboxes', h(() => unusedForPickers()));
 
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   res.status(err.status ?? 500).json({ error: err.message });

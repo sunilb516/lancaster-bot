@@ -14,7 +14,10 @@ const FORMAT = 1;
  * folder, temp files are half-written saves. The "sample data was created" marker stays, so clearing
  * doesn't bring the sample test data back on the next start.
  */
-const SKIP_TOP = new Set(['variants', LOCAL_SETTINGS_FILE]); // local-settings.json: this computer's own (export folder)
+// local-settings.json: this computer's own (export folder); outlook-profiles: the Outlook accounts' browser
+// profiles (large, and their sign-ins only work on this PC - sign the accounts in again after an import)
+// thumbs: small copies of the Breeders screen's puppy photos (made again when needed)
+const SKIP_TOP = new Set(['variants', LOCAL_SETTINGS_FILE, 'outlook-profiles', 'thumbs']);
 const KEEP_ON_CLEAR = new Set(['variants', 'sample-data-seeded', LOCAL_SETTINGS_FILE]);
 const isTemp = (name: string) => name.endsWith('.tmp');
 

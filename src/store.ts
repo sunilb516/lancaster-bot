@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { Batch, BreederVisit, DataSettings, Dataset, Flow, ProxySettings, Rule, RunConfig, Site, TempMailAccount, VariantDef } from './types';
+import type { Batch, BreederVisit, DataSettings, Dataset, Flow, OutlookAccount, ProxySettings, Rule, RunConfig, Site, TempMailAccount, VariantDef } from './types';
 
 // a locked variant started from the source folder (no AUTOREG_DATA) keeps its data apart from the main app's
 const variantDataDir = () => path.join('data', 'variants', path.basename(process.env.AUTOREG_VARIANT!).replace(/\.json$/i, ''));
@@ -167,6 +167,8 @@ export const configs = collection<RunConfig>('configs');
 export const variants = collection<VariantDef>('variants');
 /** Temp mail tab: inboxes made on mail.tm */
 export const tempMails = collection<TempMailAccount>('tempmail');
+/** Outlook tab: your own Outlook accounts (passwords and sign-ins encrypted) */
+export const outlookAccounts = collection<OutlookAccount>('outlook');
 /** Breeders tab: breeders whose run succeeded (account made, then their profile opened) */
 export const breederVisits = collection<BreederVisit>('breeder-visits');
 

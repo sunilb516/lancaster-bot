@@ -73,17 +73,9 @@ import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismis
 import { fitToExit, localTimeZone, nextFingerprint } from './fingerprint';
 import { stealthScript } from './stealth';
 import { conditionValue, generateIdentity, regenerateFields } from './identity';
-import { waitForOtp } from '../otp';
-import { claimInbox, createOne, findInbox, holdInbox, isClaimed, markInboxUsed, releaseInbox } from '../tempmail';
-
-/** the run's email: an unused inbox from the Temp mail tab (a new one only when none is left), so its code can be read */
-async function tempInbox() {
-  try {
-    return (await claimInbox()).address;
-  } catch (e) {
-    throw new Error(`No unused Temp mail inbox left and a new one couldn't be made: ${(e as Error).message}`);
-  }
-}
+import { otpOverridden, waitForOtp } from '../otp';
+import { createOne } from '../tempmail';
+import { claimMailbox, findMailbox, primeMailbox, holdMailbox as holdInbox, isClaimed, markMailboxUsed as markInboxUsed, releaseMailbox as releaseInbox, sourceLabel, type MailSource } from '../mailboxes';
 
 export type Emit = (type: string, data: unknown) => void;
 
@@ -311,18 +303,25 @@ export class BatchRunner {
     if (!run || run.status !== 'running' || !run.identity) throw new Error('That run is not running any more');
     const old = run.identity.email;
     let next: string;
+    const oldKind = findMailbox(old)?.kind ?? this.mailSource();
     if (o.fresh) {
-      next = (await createOne({ domain: 'random' })).address;
-      holdInbox(next);
+      // "a new one": a new Temp mail inbox, or the next unused Outlook account when this run used Outlook
+      if (oldKind === 'outlook') next = await claimMailbox('outlook');
+      else {
+        next = (await createOne({ domain: 'random' })).address;
+        holdInbox(next);
+      }
     } else if (o.email) {
-      const a = findInbox(o.email);
-      if (!a) throw new Error(`${o.email} is not one of your Temp mail inboxes`);
+      const box = findMailbox(o.email);
+      if (!box) throw new Error(`${o.email} is not one of your Temp mail inboxes or Outlook accounts`);
+      const a = box.acc;
       if (a.address.toLowerCase() === old.toLowerCase()) throw new Error('This run already uses that address');
-      if (a.usedAt) throw new Error(`${a.address} was already used by a run - pick an unused inbox`);
+      if (a.usedAt) throw new Error(`${a.address} was already used by a run - pick an unused one`);
+      if (box.kind === 'outlook' && box.acc.status !== 'ready') throw new Error(`${a.address} is not signed in yet (Outlook tab)`);
       if (isClaimed(a.address)) throw new Error(`${a.address} is in use by another run right now`);
       holdInbox(a.address);
       next = a.address;
-    } else next = (await claimInbox()).address;
+    } else next = await claimMailbox(oldKind);
     if (run.status !== 'running') {
       releaseInbox(next);
       throw new Error('That run is not running any more');
@@ -330,6 +329,7 @@ export class BatchRunner {
     if (o.burnOld && markInboxUsed(old, `${this.batch.configName} #${index + 1} - switched away from it`)) this.log(`Run #${index + 1}: ${old} marked used (switched away)`, index);
     else releaseInbox(old);
     run.identity.email = next;
+    if (!otpOverridden()) primeMailbox(next);
     if (run.recordId) {
       try {
         this.opts.onEmailSwitched?.(run.recordId, old, next);
@@ -349,6 +349,11 @@ export class BatchRunner {
     this.save(true);
     this.live(run);
     return { email: next };
+  }
+
+  /** where generated runs take their email: the setup's choice (Temp mail unless Outlook is picked) */
+  private mailSource(): MailSource {
+    return this.opts.config.data?.emailSource === 'outlook' ? 'outlook' : 'tempmail';
   }
 
   /** "Pause batch": no new run starts, and every run going on its own now pauses at its current step. */
@@ -817,11 +822,13 @@ export class BatchRunner {
 
     try {
       if (needInbox) {
-        this.live(run, 'Taking an unused Temp mail inbox for this run…');
-        run.identity!.email = await tempInbox();
-        this.log(`Run #${run.index + 1}: email ${run.identity!.email} (Temp mail inbox)`, run.index);
+        const source = this.mailSource();
+        this.live(run, `Taking an unused ${sourceLabel(source)} for this run…`);
+        run.identity!.email = await claimMailbox(source);
+        this.log(`Run #${run.index + 1}: email ${run.identity!.email} (${sourceLabel(source)})`, run.index);
         this.save();
       }
+      if (!otpOverridden()) primeMailbox(run.identity!.email); // Outlook: note the mail already there, before the code is asked for
       const sameProxy = again === 'same' ? this.runProxy.get(run.index) : undefined;
       let page: Page;
       if (proxyCfg && sameProxy) {
@@ -1173,7 +1180,7 @@ export class BatchRunner {
             regenerateFields(run.identity, hit.regenerate, data, run.index);
             if (hit.regenerate.includes('email')) {
               const old = run.identity.email;
-              run.identity.email = await tempInbox();
+              run.identity.email = await claimMailbox(findMailbox(old)?.kind ?? this.mailSource());
               releaseInbox(old); // not used by a successful run: free for another one
             }
             push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${hit.name}" → regenerated ${before}, retry ${n}/${hit.maxRetries}` });
@@ -1454,7 +1461,7 @@ export class BatchRunner {
       const accountMade = run.status === 'failed' && !!run.accountMadeAt;
       if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy) || accountMade) {
         const by = `${this.batch.configName} #${run.index + 1}${burntBy ? ` - ${burntBy.name}` : accountMade ? " - account made, the breeder profile didn't open" : ''}`;
-        if (markInboxUsed(run.identity!.email, by)) this.log(`Run #${run.index + 1}: Temp mail inbox ${run.identity!.email} marked used${burntBy ? ` (${burntBy.name})` : ''}`, run.index);
+        if (markInboxUsed(run.identity!.email, by)) this.log(`Run #${run.index + 1}: ${sourceLabel(findMailbox(run.identity!.email)?.kind ?? 'tempmail')} ${run.identity!.email} marked used${burntBy ? ` (${burntBy.name})` : ''}`, run.index);
       } else releaseInbox(run.identity!.email);
       if (run.breeder && run.status === 'success' && run.breederVisitedAt) {
         try {

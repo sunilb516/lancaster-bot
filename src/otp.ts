@@ -1,7 +1,11 @@
-// Verification codes ("We sent a verification code to your email address"): read from the run's Temp mail inbox.
-import { tempMails } from './store';
-import * as tm from './tempmail';
+// Verification codes ("We sent a verification code to your email address"): read from the run's mailbox
+// (a Temp mail inbox or one of your Outlook accounts).
+import { findMailbox, mailList, mailOne } from './mailboxes';
+import { newMail } from './outlook';
 import { codeFromHtml, codeFromWords } from './tempmail';
+
+/** an error in one short line (Playwright's carry a long call log) */
+const short = (e: unknown) => String((e as Error)?.message ?? e).split(/\r?\n/)[0].replace(/\s*Call log:.*$/s, '').slice(0, 160);
 
 /**
  * The code in one mail: its otp-code element (letters + digits, e.g. RWKXF6); when the provider removed that class
@@ -19,6 +23,8 @@ export function codeInMail(m: { subject?: string; text?: string; html?: string }
 export type OtpSource = (email: string, since: number) => Promise<string | null>;
 let override: OtpSource | null = null;
 export const setOtpSource = (fn: OtpSource | null) => void (override = fn);
+/** true while the self-test supplies the codes (no real mailbox is read) */
+export const otpOverridden = () => !!override;
 /** self-test only: wait at most this long for a code */
 let waitCap: number | null = null;
 export const setOtpWaitForTest = (ms: number | null) => void (waitCap = ms);
@@ -31,15 +37,23 @@ export function pickCode(text: string, digits = 6): string | null {
 
 const SLACK_MS = 15_000; // clocks differ a little between this PC and mail.tm
 
-async function fromTempMail(email: string, since: number, digits: number): Promise<string | null> {
-  const acc = tempMails.all().find((a) => a.address.toLowerCase() === email.trim().toLowerCase());
-  if (!acc)
+async function fromMailbox(email: string, since: number, digits: number): Promise<string | null> {
+  const box = findMailbox(email);
+  if (!box)
     throw new Error(
-      `Can't read the verification code: ${email} is not a Temp mail inbox. Use an inbox from the Temp mail tab.`,
+      `Can't read the verification code: ${email} is not a Temp mail inbox or Outlook account. Use one from the Temp mail or Outlook tab.`,
     );
-  const list = (await tm.messages(acc.id)).filter((m) => Date.parse(m.createdAt) >= since - SLACK_MS).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // Outlook: the mail that is new since the run took the account (its times are in the account's time zone,
+  // so they can't be compared with this PC's clock); its inbox and Junk, newest first as Outlook lists them
+  const list =
+    box.kind === 'outlook'
+      ? await newMail(box.acc.id, since)
+      : (await mailList(box)).filter((m) => Date.parse(m.createdAt) >= since - SLACK_MS).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   for (const m of list) {
-    const c = codeInMail(await tm.message(acc.id, m.id), digits);
+    // Outlook's list already shows the start of the mail ("Your code is DK96YT …"): no need to open it
+    const quick = box.kind === 'outlook' ? codeFromWords(m.subject ?? '', m.intro ?? '', '') : null;
+    if (quick) return quick;
+    const c = codeInMail(await mailOne(box, m.id), digits);
     if (c) return c;
   }
   return null;
@@ -64,10 +78,10 @@ export async function waitForOtp(email: string, o: OtpWait): Promise<string> {
     if (o.signal?.aborted) throw new Error(o.signal.reason ?? 'Interrupted');
     let code: string | null = null;
     try {
-      code = override ? await override(email, o.since) : await fromTempMail(email, o.since, digits);
+      code = override ? await override(email, o.since) : await fromMailbox(email, o.since, digits);
     } catch (e) {
-      if (/not a Temp mail inbox/.test((e as Error).message)) throw e;
-      o.say?.(`checking the inbox failed (${(e as Error).message}) - trying again`);
+      if (/not a Temp mail inbox|isn't signed in yet|needs signing in again/.test((e as Error).message)) throw e;
+      o.say?.(`checking the inbox failed (${short(e)}) - trying again`);
     }
     if (code) return code;
     if (Date.now() > deadline) throw new Error(`No verification code arrived at ${email} within ${Math.round(timeoutMs / 1000)} s`);

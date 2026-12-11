@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs';
 import { EMPLOYED_STATUS, INDUSTRY_TITLES, JOB_INDUSTRIES, JOB_STATUSES, JOB_TITLES, PROVINCES } from './catalog';
 import { generateIdentity, makeMobile, makePassword } from './runner/identity';
 import { newId } from './store';
-import { findInbox } from './tempmail';
+import { findMailbox } from './mailboxes';
 import { APP_NAME } from './variant';
 import type { DataSettings, Dataset, Identity, RecordField, RecordStatus, TestRecord } from './types';
 
@@ -135,10 +135,11 @@ export function validateRecord(r: TestRecord): RecordErrors {
 
   if (r.email && !EMAIL_RE.test(r.email.trim())) e.email = 'Not a valid email address';
   else if (r.email && r.status !== 'used') {
-    // the verification code is read from the inbox, so only unused Temp mail inboxes will do
-    const inbox = findInbox(r.email);
-    if (!inbox) e.email = 'Not one of your Temp mail inboxes';
-    else if (inbox.usedAt) e.email = 'This Temp mail inbox was already used by a successful run';
+    // the verification code is read from the inbox, so only unused Temp mail inboxes / Outlook accounts will do
+    const box = findMailbox(r.email);
+    if (!box) e.email = 'Not one of your Temp mail inboxes or Outlook accounts';
+    else if (box.acc.usedAt) e.email = `This ${box.kind === 'outlook' ? 'Outlook account' : 'Temp mail inbox'} was already used by a successful run`;
+    else if (box.kind === 'outlook' && box.acc.status !== 'ready') e.email = 'This Outlook account is not signed in yet (Outlook tab)';
   }
   if (r.password && r.password.length < 8) e.password = 'At least 8 characters';
 

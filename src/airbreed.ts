@@ -1,9 +1,9 @@
 // Airbreed portal (app.airbreed.dog): sign in like the website does (NextAuth credentials) and read the
 // "New & Updated Breeders" list - Lancaster Puppies breeders and their listings. See docs/airbreed-phone-desk-sync.md.
 // Only the session cookies are kept (never the password), encrypted with Windows DPAPI for this Windows user.
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { dpapiRaw as dpapi } from './secret';
 import { DATA_DIR } from './store';
 
 const BASE = () => (process.env.AIRBREED_APP_URL || 'https://app.airbreed.dog').replace(/\/+$/, '');
@@ -21,20 +21,6 @@ let user: AirbreedUser | null = null;
 let loaded: Promise<void> | null = null;
 
 const bad = (message: string, status = 400) => Object.assign(new Error(message), { status });
-
-// ---------- DPAPI (this Windows user on this PC only) ----------
-
-function dpapi(mode: 'protect' | 'unprotect', b64: string): Promise<string> {
-  if (process.platform !== 'win32') return Promise.reject(new Error('DPAPI is Windows only'));
-  const fn = mode === 'protect' ? 'Protect' : 'Unprotect';
-  const ps = `Add-Type -AssemblyName System.Security; $d=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::${fn}($d,$null,'CurrentUser'))`;
-  return new Promise((resolve, reject) => {
-    const child = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 20000 }, (err, out) =>
-      err ? reject(err) : resolve(String(out).trim()),
-    );
-    child.stdin?.end(b64);
-  });
-}
 
 async function saveSession() {
   try {

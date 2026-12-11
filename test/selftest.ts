@@ -273,6 +273,47 @@ console.log('\n4d) Breeder runs (Breeders tab): after "Welcome back", open the b
   check(tr.status === 'success' && tr.log.some((l) => /taken over on Owen's profile/.test(l.message ?? '')), `then "Mark done" → ${tr.status}`);
 }
 
+// ---------- 4f. Outlook accounts as the run's email ----------
+console.log('\n4f) Outlook accounts');
+{
+  // fake accounts (never sent to Microsoft): the code still comes from the mock
+  const ol = (address: string, n: number, status: 'new' | 'ready') =>
+    store.outlookAccounts.upsert({ id: `ol-${n}`, address, secret: '', status, createdAt: new Date(Date.UTC(2026, 0, 2, 0, n)).toISOString() });
+  ol('not.signed.in@outlook.test', 1, 'new');
+  ol('first.ready@outlook.test', 2, 'ready');
+  const olCfg = { ...baseCfg, data: { ...store.defaultDataSettings(), emailSource: 'outlook' as const } };
+  const o1 = new BatchRunner({ flow, site, rules: store.rules.all(), config: olCfg, dryRun: true }, quiet);
+  await o1.start();
+  const r1 = o1.batch.runs[0];
+  check(r1.status === 'dry-run-ok' && r1.identity?.email === 'first.ready@outlook.test', `"My Outlook accounts" → the oldest signed-in account, not the one still to sign in (${r1.identity?.email}, ${r1.status}${r1.error ? `: ${r1.error}` : ''})`);
+  check(!!store.outlookAccounts.get('ol-2')?.usedAt && !store.outlookAccounts.get('ol-1')?.usedAt, 'successful run → that Outlook account is marked used');
+  const o2 = new BatchRunner({ flow, site, rules: store.rules.all(), config: olCfg, dryRun: true }, quiet);
+  await o2.start();
+  const r2 = o2.batch.runs[0];
+  check(r2.status === 'failed' && /No unused, signed-in Outlook account/.test(r2.error ?? ''), `none left → the run stops with a clear message (${r2.error})`);
+  const { findMailbox } = await import('../src/mailboxes');
+  check(findMailbox('FIRST.READY@outlook.test')?.kind === 'outlook' && findMailbox('inbox01@qa.example.com')?.kind === 'tempmail', 'an address is found as an Outlook account or a Temp mail inbox');
+  const { validateRecord } = await import('../src/dataset');
+  const bad = (email: string) => validateRecord({ id: 'x', email, firstName: 'A', lastName: 'B', status: 'new' } as never).email ?? '';
+  check(/not signed in/i.test(bad('not.signed.in@outlook.test')) && /already used/i.test(bad('first.ready@outlook.test')), 'test data: an Outlook account not signed in, or used, is flagged');
+  const { addMany, owaTime } = await import('../src/outlook');
+  const now = new Date(2026, 11, 11, 15, 30); // Fri 11 Dec 2026, 3:30 PM (this PC's time)
+  const at = (s: string) => new Date(owaTime(s, now));
+  check(
+    at('Fri 12/11/2026 10:42 AM').getHours() === 10 && at('10:42 AM').getDate() === 11 && at('3:05 PM').getHours() === 15 &&
+      at('Mon 3:12 PM').getDate() === 7 && at('Fri 4:00 PM').getDate() === 4 && at('12/1/2026').getDate() === 1,
+    "Outlook's mail times are read (full date, today's time, a weekday of this week or last)",
+  );
+  if (process.platform === 'win32') {
+    const added = await addMany('email,password\njane.qa@outlook.test  Pass word 1\nbob.qa@hotmail.test:Secret123\nnot an account');
+    check(added.added.join() === 'jane.qa@outlook.test,bob.qa@hotmail.test' && added.skipped.length === 1, `pasted "email password" lines are read (${added.added.length} added, ${added.skipped.length} skipped)`);
+    const saved = store.outlookAccounts.all().find((a) => a.address === 'jane.qa@outlook.test');
+    check(!!saved?.secret && !saved.secret.includes('Pass word 1') && saved.status === 'new', 'the password is saved encrypted, and the account waits to be signed in');
+    const { unprotect } = await import('../src/secret');
+    check(JSON.parse(await unprotect(saved!.secret)).password === 'Pass word 1', 'the saved password decrypts back (for filling in Microsoft\'s sign-in)');
+  }
+}
+
 // ---------- 5. test data: email + names → run → used ----------
 console.log('\n5) Test data');
 const ds = await import('../src/dataset');
