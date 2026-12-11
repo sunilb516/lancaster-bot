@@ -16,7 +16,7 @@
   const clean = (s, n = 80) => (s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 
   // ids that look auto-generated are unstable between page loads
-  const goodId = (id) => id && !/^\d|^:|\d{4,}|[a-f0-9]{8,}|^(react|ember|mui|radix|headlessui)[-_:]|__/.test(id);
+  const goodId = (id) => id && !/^\d|^:|\d{4,}|[a-f0-9]{8,}|^(react|ember|mui|radix|headlessui|base-ui)[-_:]|__|_r_[0-9a-z]*_|:r[0-9a-z]+:|«r/.test(id);
 
   const unique = (sel, root = document) => {
     try {

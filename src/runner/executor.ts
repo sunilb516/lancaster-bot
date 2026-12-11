@@ -260,9 +260,15 @@ export async function collectPageDiag(page: Page, maxPerFrame = 120): Promise<Pa
 /** "Email address *" / "Email (required)" → "Email address" */
 const cleanLabel = (s: string) => s.replace(/\s*(\*|\(required\)|\(optional\))\s*$/i, '').trim();
 
+/** ids a page makes up on every load (React useId "_r_1_" / ":r1:", Base UI, Radix, Headless UI...): the same id
+ *  can sit on another field next time (e.g. First name ↔ Last name), so such selectors are tried last */
+export const MADE_UP_ID = /#[^\s>+~,]*(?:base-ui-|_r_[0-9a-z]*_|\\?:r[0-9a-z]+\\?:|«r|radix-|headlessui-|react-aria|mui-)/i;
+
 function candidates(scope: Page | Frame, sel: SelectorSet): Locator[] {
   const out: Locator[] = [];
-  for (const s of [sel.css, ...(sel.alternates ?? [])]) if (s?.trim()) out.push(scope.locator(s.trim()));
+  const css = [sel.css, ...(sel.alternates ?? [])].map((s) => s?.trim()).filter((s): s is string => !!s);
+  const late = css.filter((s) => MADE_UP_ID.test(s));
+  for (const s of css) if (!late.includes(s)) out.push(scope.locator(s));
   if (sel.label) {
     out.push(scope.getByLabel(sel.label, { exact: true }));
     const loose = cleanLabel(sel.label);
@@ -270,6 +276,7 @@ function candidates(scope: Page | Frame, sel: SelectorSet): Locator[] {
   }
   if (sel.text && sel.role) out.push(scope.getByRole(sel.role as Parameters<Page['getByRole']>[0], { name: sel.text, exact: true }));
   if (sel.text) out.push(scope.getByText(sel.text, { exact: true }));
+  for (const s of late) out.push(scope.locator(s));
   return out;
 }
 
