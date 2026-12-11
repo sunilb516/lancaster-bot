@@ -45,7 +45,7 @@ const isInbox = (email: string) => store.tempMails.all().some((a) => a.address =
 
 // ---------- 0. edge-case rules: none built in, old defaults removed ----------
 console.log('\n0) Edge-case rules');
-check(store.rules.all().map((r) => r.id).join() === 'welcome-back,account-on-hold,registration-problem', 'built-in rules: "Welcome back" → success, "put on hold" → fail, "problem with your registration" → pause');
+check(store.rules.all().map((r) => r.id).join() === 'welcome-back,account-on-hold,registration-problem,registration-blocked', 'built-in rules: "Welcome back" → success, "put on hold" → fail, "problem with your registration" / "Registration blocked" → pause');
 store.rules.saveAll([
   { id: 'email-exists', name: 'old default', enabled: true, detect: { kind: 'text', value: 'x' }, checkAfter: 'submit', action: 'fail', regenerate: [], maxRetries: 0, timeoutMs: 1000 },
   { id: 'my-own', name: 'my own rule', enabled: true, detect: { kind: 'text', value: 'y' }, checkAfter: 'submit', action: 'fail', regenerate: [], maxRetries: 0, timeoutMs: 1000 },

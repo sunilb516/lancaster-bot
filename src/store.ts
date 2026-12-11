@@ -106,6 +106,18 @@ export const defaultRules = (): Rule[] => [
     maxRetries: 0,
     timeoutMs: 2000,
   },
+  {
+    // shown under the name boxes on "Account details" after "Create my account"
+    id: 'registration-blocked',
+    name: 'Registration blocked → pause for you',
+    enabled: true,
+    detect: { kind: 'text', value: '/registration blocked/i' },
+    checkAfter: 'everyStep',
+    action: 'pause',
+    regenerate: [],
+    maxRetries: 0,
+    timeoutMs: 2000,
+  },
 ];
 
 /** the built-in rules of the earlier sign-up form: removed from saved rule lists */
