@@ -51,8 +51,8 @@ export const mailOne = (m: Mailbox, id: string) => (m.kind === 'outlook' ? ol.me
 
 /** everything a picker may offer: unused Temp mail inboxes and unused signed-in Outlook accounts */
 export function unusedForPickers() {
+  // Outlook accounts only (Temp mail is no longer offered)
   return [
-    ...tm.publicList().filter((a) => !a.usedAt),
     ...ol
       .list()
       .filter((a) => !a.usedAt && a.status === 'ready')

@@ -356,14 +356,14 @@ export class BatchRunner {
     const oldKind = findMailbox(old)?.kind ?? this.mailSource();
     if (o.fresh) {
       // "a new one": a new Temp mail inbox, or the next unused Outlook account when this run used Outlook
-      if (oldKind === 'outlook') next = await claimMailbox('outlook');
+      if (oldKind === 'outlook' || !otpOverridden()) next = await claimMailbox('outlook');
       else {
         next = (await createOne({ domain: 'random' })).address;
         holdInbox(next);
       }
     } else if (o.email) {
       const box = findMailbox(o.email);
-      if (!box) throw new Error(`${o.email} is not one of your Temp mail inboxes or Outlook accounts`);
+      if (!box) throw new Error(`${o.email} is not one of your Outlook accounts`);
       const a = box.acc;
       if (a.address.toLowerCase() === old.toLowerCase()) throw new Error('This run already uses that address');
       if (a.usedAt) throw new Error(`${a.address} was already used by a run - pick an unused one`);
@@ -403,7 +403,8 @@ export class BatchRunner {
 
   /** where generated runs take their email: the setup's choice (Temp mail unless Outlook is picked) */
   private mailSource(): MailSource {
-    return this.opts.config.data?.emailSource === 'outlook' ? 'outlook' : 'tempmail';
+    // Outlook accounts only now; Temp mail stays for the self-test's mock site (it asks for it by name)
+    return this.opts.config.data?.emailSource === 'tempmail' && otpOverridden() ? 'tempmail' : 'outlook';
   }
 
   /** "Pause batch": no new run starts, and every run going on its own now pauses at its current step. */

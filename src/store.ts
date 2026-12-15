@@ -127,7 +127,7 @@ const OLD_DEFAULT_RULE_IDS = new Set([
 ]);
 
 export const defaultDataSettings = (): DataSettings => ({
-  emailSource: 'tempmail',
+  emailSource: 'outlook',
   emailDomain: 'example.com',
   emailPattern: '{first}.{last}.{rand}',
   passwordMode: 'random',

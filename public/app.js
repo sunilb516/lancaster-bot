@@ -297,11 +297,8 @@ const loadOutlook = async () => {
   Object.assign(S.ol, { list: r.accounts, loaded: true });
   return r.accounts;
 };
-/** unused mailboxes for pickers: Temp mail inboxes and signed-in Outlook accounts */
-const freeMailboxes = () => [
-  ...(S.tm.list || []).filter((a) => !a.usedAt),
-  ...(S.ol.list || []).filter((a) => !a.usedAt && a.status === 'ready').map((a) => ({ ...a, provider: 'outlook' })),
-];
+/** unused mailboxes for pickers: signed-in Outlook accounts (Temp mail is no longer used) */
+const freeMailboxes = () => (S.ol.list || []).filter((a) => !a.usedAt && a.status === 'ready').map((a) => ({ ...a, provider: 'outlook' }));
 const loadVariants = async () => {
   if (LOCKED()) return;
   const r = await api('GET', '/api/variants');
@@ -337,8 +334,8 @@ const NAV = [
   { group: 'Data', items: [['data', 'Test data', 'table']] },
   { group: 'Run', items: [['configs', 'Bot setup', 'sliders'], ['runs', 'Runs', 'activity']] },
   { group: 'Network', items: [['proxy', 'Proxy', 'network']] },
-  { group: 'Test', items: [['tempmail', 'Temp mail', 'mail'], ['outlook', 'Outlook', 'mail']] },
-  { group: 'Airbreed', items: [['breeders', 'Breeders', 'users']], mainOnly: true },
+  { group: 'Mail', items: [['outlook', 'Outlook', 'mail']] },
+  { group: 'Airbreed', items: [['breeders', 'Breeders', 'users']] },
   { group: 'Share', items: [['variants', 'Variants', 'package']], mainOnly: true },
 ];
 
@@ -367,12 +364,15 @@ function navCount(tab) {
   return '';
 }
 
+/** a locked variant keeps it simple: only these screens */
+const VARIANT_TABS = ['breeders', 'data', 'runs', 'outlook', 'proxy'];
+const tabShown = (tab, only) => (LOCKED() ? VARIANT_TABS.includes(tab) : only !== 'mainOnly' || !LOCKED());
 function renderNav() {
-  $('#tabs').innerHTML = NAV.filter((g) => !(g.mainOnly && LOCKED())).map(
+  $('#tabs').innerHTML = NAV.filter((g) => !(g.mainOnly && LOCKED()) && g.items.some(([tab, , , only]) => tabShown(tab, only))).map(
     (g) =>
       (g.group ? `<div class="nav-group">${g.group}</div>` : '') +
       g.items
-        .filter(([, , , only]) => !(only === 'mainOnly' && LOCKED()))
+        .filter(([tab, , , only]) => tabShown(tab, only))
         .map(([tab, label, ic]) => {
           const c = navCount(tab);
           const count = typeof c === 'object' ? `<span class="count live">${c.label ?? `${c.live} running`}</span>` : c !== '' ? `<span class="count">${esc(c)}</span>` : '';
@@ -540,7 +540,9 @@ function applyVariant() {
 }
 
 function setTab(t) {
-  if (!VIEWS[t] || ((t === 'variants' || t === 'sites' || t === 'breeders') && LOCKED())) t = 'home';
+  if (t === 'tempmail') t = 'outlook'; // Temp mail is gone: Outlook accounts only
+  if (!VIEWS[t]) t = LOCKED() ? 'breeders' : 'home';
+  if (LOCKED() && !VARIANT_TABS.includes(t)) t = 'breeders';
   S.tab = t;
   history.replaceState(null, '', `#${t}`);
   if (t === 'runs') refreshRuns().then(() => S.tab === 'runs' && render());
@@ -1050,8 +1052,8 @@ function manualFormHtml(v, errs, inboxes = []) {
   // only unused inboxes are offered (a successful run marks its inbox used)
   const picker = wrap(
     'email',
-    `Email (an unused Temp mail inbox or Outlook account · ${plural(inboxes.length, 'left', 'left')})`,
-    `<input type="hidden" data-mv="email" value="${esc(v.email ?? '')}">${inboxPickBtn(v.email, 'data-mv-pick', inboxes.length ? 'Pick an inbox' : 'No unused inboxes - make one')}`,
+    `Email (an unused Outlook account · ${plural(inboxes.length, 'left', 'left')})`,
+    `<input type="hidden" data-mv="email" value="${esc(v.email ?? '')}">${inboxPickBtn(v.email, 'data-mv-pick', inboxes.length ? 'Pick an account' : 'No unused Outlook accounts - add some on the Outlook tab')}`,
     'wide',
   );
   return `<span>Typed into the form exactly as entered. Saved on this PC for your next test. The verification code is read from the inbox (the code in the mail's <code>otp-code</code> box). If the run succeeds, the inbox is marked used and won't be offered again.</span>
@@ -1105,7 +1107,7 @@ async function manualValuesForm(start, { confirmText, validateOnly = false }) {
       openInboxPicker(btn, {
         inboxes,
         value: read().email,
-        allowNew: true,
+        allowNew: false,
         onPick: (pick) => {
           if (pick !== '__new') return setEmail(pick);
           btn.disabled = true;
@@ -1196,7 +1198,7 @@ function flowEditor() {
           ${locked ? '' : btn('addStep', 'Add step', { cls: 'small', ic: 'plus' })}
         </div>
         <details class="disclosure" style="margin-bottom:12px"><summary>${icon('chevR', 14)}How flags work</summary>
-          <div class="disclosure-body note">${icon('info', 16)}<span><b>Submit</b> marks the final “create account” click - a dry run stops right before it. <b>Rules</b> checks the edge-case rules (e.g. “email already exists”) after the step, useful on a <i>Next</i> button. <b>Optional</b> lets the run continue if the element is missing. <b>Type slowly</b> types key by key for masked inputs. The <b>Verification code</b> step waits for the code mailed to the run's Temp mail inbox and types it into the code boxes.</span></div>
+          <div class="disclosure-body note">${icon('info', 16)}<span><b>Submit</b> marks the final “create account” click - a dry run stops right before it. <b>Rules</b> checks the edge-case rules (e.g. “email already exists”) after the step, useful on a <i>Next</i> button. <b>Optional</b> lets the run continue if the element is missing. <b>Type slowly</b> types key by key for masked inputs. The <b>Verification code</b> step waits for the code mailed to the run's Outlook account and types it into the code boxes.</span></div>
         </details>
         ${
           f.steps.length
@@ -1389,7 +1391,7 @@ function ruleCard(r, i) {
     ${r.action === 'clickContinue' ? `<p class="muted" style="margin-top:10px">Clicks the page's <b>Continue</b> button, then keeps watching for the result.</p>` : ''}
     ${r.action === 'success' ? `<p class="muted" style="margin-top:10px">The run is green only once this shows up. If it doesn't within <b>Wait</b> ms, the run fails. Turn this rule off for sites that don't have this page.</p>` : ''}
     ${r.action === 'login' ? `<p class="muted" style="margin-top:10px">Clicks the “log in” link in the message, enters the run's email + password, clicks Log In, confirms the “Yes, I'm fit to…” prompt, then carries on with the next step. If it gets stuck, the run pauses for you (visible browser).</p>` : ''}
-    ${r.action === 'fail' ? `<label class="flag" style="margin-top:12px"><input type="checkbox" data-r="markEmailUsed" ${r.markEmailUsed ? 'checked' : ''}> Also mark the run's Temp mail inbox <b>used</b> (the address can't be used again, e.g. the account was put on hold)</label>` : ''}
+    ${r.action === 'fail' ? `<label class="flag" style="margin-top:12px"><input type="checkbox" data-r="markEmailUsed" ${r.markEmailUsed ? 'checked' : ''}> Also mark the run's Outlook account <b>used</b> (the address can't be used again, e.g. the account was put on hold)</label>` : ''}
     ${r.action === 'pause' ? `<p class="muted" style="margin-top:10px">The run stops where it is - like pressing <b>Take over</b> - and the live panel comes up. Sort it out in the browser (or use <b>Switch email</b>), then press <b>Resume auto</b>. It is watched on every page, whatever “Check after” says.</p>` : ''}
     ${r.detect.kind === 'text' && (r.action === 'fail' || r.action === 'success' || r.action === 'pause') ? `<p class="muted small" style="margin-top:8px">Caught even when it only shows for a moment (a toast), on any page of the run.</p>` : ''}
     ${r.action === 'regenerate' ? `<div class="field" style="margin-top:14px"><span class="label">Regenerate</span><div class="regen">${REGEN_FIELDS.map((f) => `<label><input type="checkbox" data-rregen="${f}" ${r.regenerate.includes(f) ? 'checked' : ''}>${esc(S.FT[f].label)}</label>`).join('')}</div></div>` : ''}
@@ -1599,8 +1601,8 @@ function datasetInfo(c) {
 function generatedDataFields(c, d, cat) {
   const free = (S.tm.list || []).filter((a) => !a.usedAt).length;
   const olFree = (S.ol.list || []).filter((a) => !a.usedAt && a.status === 'ready').length;
-  const outlook = d.emailSource === 'outlook';
-  return `<div class="grid3" style="margin-bottom:10px">${sel('data.emailSource', 'Email from', [['tempmail', 'Temp mail inboxes'], ['outlook', 'My Outlook accounts']])}</div>
+  const outlook = true; // Outlook accounts only
+  return `<div class="grid3" style="margin-bottom:10px"><div class="field"><span class="label">Email from</span><div class="muted small" style="padding-top:6px">An unused account from the Outlook tab</div></div></div>
     <p class="muted small"><b>Email:</b> ${
       outlook
         ? `each run takes an unused, signed-in account from the <b>Outlook</b> tab (${plural(olFree, 'account', 'accounts')} ready right now${olFree ? '' : ' - <a href="#outlook" data-act="goTab" data-tab-go="outlook">add or sign in some</a>'}) and reads the verification code from its inbox and Junk folder. When none is left, the next run stops with a message.`
@@ -1633,7 +1635,7 @@ function previewTable() {
     `<div class="tablewrap"><table class="runs"><thead><tr><th>Email</th><th>First name</th><th>Last name</th></tr></thead><tbody>
     ${p.identities
       .map(
-        (i) => `<tr><td><span class="muted">${S.config?.data?.emailSource === 'outlook' ? 'an unused Outlook account' : 'an unused Temp mail inbox'}</span></td><td>${esc(i.firstName)}</td><td>${esc(i.lastName)}</td></tr>`,
+        (i) => `<tr><td><span class="muted">an unused Outlook account</span></td><td>${esc(i.firstName)}</td><td>${esc(i.lastName)}</td></tr>`,
       )
       .join('')}
     </tbody></table></div>`,
@@ -2006,7 +2008,7 @@ function dsEditor() {
           ${btn('dsAddRows', 'Add row', { cls: 'small', ic: 'plus', attrs: 'data-n="1"' })}
           ${btn('dsAddRows', 'Add 10', { cls: 'small ghost', attrs: 'data-n="10"' })}
           <span class="vsep"></span>
-          ${btn('dsAddInboxes', 'Add unused inboxes', { cls: 'small ghost', ic: 'mail', title: 'A row (with random names) for every unused Outlook account or Temp mail inbox that is not in this set yet - you choose which' })}
+          ${btn('dsAddInboxes', 'Add unused inboxes', { cls: 'small ghost', ic: 'mail', title: 'A row (with random names) for every unused, signed-in Outlook account that is not in this set yet' })}
           <span class="vsep"></span>
           ${btn('dsNames', 'Fill empty names', { cls: 'small ghost', ic: 'edit', attrs: 'data-mode="fill"', title: 'A random first / last name where one is missing' })}
           ${btn('dsNames', 'Change names', { cls: 'small ghost', ic: 'shuffle', attrs: 'data-mode="change"', title: 'New random names: for the ticked rows, else for every row not used yet' })}
@@ -2029,7 +2031,7 @@ function dsEditor() {
           : `<div class="panel">${empty('table', 'No rows yet', 'Add a row to type one in, or import an Excel or CSV file. Columns are matched by name.', `${btn('dsAddRows', 'Add row', { cls: 'primary', ic: 'plus', attrs: 'data-n="1"' })}${btn('saveExport', 'Template', { ic: 'download', attrs: 'data-url="/api/datasets/template.xlsx"' })}`, true)}</div>`
       }
       <details class="disclosure" style="margin-top:14px"><summary>${icon('chevR', 14)}Format rules</summary>
-        <div class="disclosure-body note">${icon('info', 16)}<span>Each row is one sign-up: <b>email</b>, <b>first name</b> and <b>last name</b>. The email is picked from your unused <b>Temp mail</b> inboxes and signed-in <b>Outlook</b> accounts (<b>Add unused inboxes</b> adds a row for each), because the verification code is read from it. A successful run marks the inbox used, and used inboxes are no longer offered. Rows with errors are skipped by runs.</span></div>
+        <div class="disclosure-body note">${icon('info', 16)}<span>Each row is one sign-up: <b>email</b>, <b>first name</b> and <b>last name</b>. The email is picked from your unused, signed-in <b>Outlook</b> accounts (<b>Add unused inboxes</b> adds a row for each), because the verification code is read from it. A successful run marks the inbox used, and used inboxes are no longer offered. Rows with errors are skipped by runs.</span></div>
       </details>
     </div>`;
 }
@@ -2621,7 +2623,7 @@ const ACT = {
     openInboxPicker(el, {
       inboxes: dsFreeInboxes(r),
       value: r.email,
-      emptyText: 'No unused inboxes left - make some on the Temp mail tab, or sign in Outlook accounts',
+      emptyText: 'No unused Outlook accounts left - add or sign in some on the Outlook tab',
       onPick: (email) => {
         if (email === r.email) return;
         r.email = email;
@@ -2653,7 +2655,7 @@ const ACT = {
     toast(`${fillOnly ? 'Filled names in' : 'New names for'} ${plural(rows.length, 'row')} - review, then save`);
   },
   dsAddInboxes: async () => {
-    await Promise.all([loadTempMail(), loadOutlook().catch(() => {})]);
+    await loadOutlook().catch(() => {});
     const have = new Set(S.ds.records.map((r) => r.email.trim().toLowerCase()));
     const isOl = (a) => a.provider === 'outlook';
     const all = freeMailboxes();
@@ -2668,11 +2670,10 @@ const ACT = {
         <span class="cc-text"><span class="cc-title">${label}</span><span class="cc-note">${note}</span></span>
         <span class="cc-count ${n ? '' : 'none'}">${n ? plural(n, 'new row') : 'none new'}</span></label>`;
     const ok = await ask(
-      'Add unused inboxes',
-      `<p style="margin:0">Adds a row with random names for each unused address that isn't in this set yet. Where from?</p>
+      'Add unused Outlook accounts',
+      `<p style="margin:0">Adds a row with random names for each unused, signed-in Outlook account that isn't in this set yet.</p>
       <div class="choice-list">
         ${opt('outlook', 'My Outlook accounts', newOf(true).length, 'Signed in on the Outlook tab')}
-        ${opt('tempmail', 'Temp mail inboxes', newOf(false).length, 'From the Temp mail tab')}
       </div>`,
       { confirmText: 'Add rows' },
     );
@@ -3265,7 +3266,7 @@ function renderLive() {
       }
       <dl class="ld-facts">
         <dt>IP</dt><dd class="mono">${esc(ip)}</dd>
-        <dt>Email</dt><dd class="ld-email"><span>${esc(id.email || '-')}</span>${running && id.email ? `<button class="btn tiny" data-live="switchEmail" title="Go on with another Temp mail inbox">${icon('mail', 12)}Switch email</button>` : ''}</dd>
+        <dt>Email</dt><dd class="ld-email"><span>${esc(id.email || '-')}</span>${running && id.email ? `<button class="btn tiny" data-live="switchEmail" title="Go on with another Outlook account">${icon('mail', 12)}Switch email</button>` : ''}</dd>
         <dt>Name</dt><dd>${esc(name || '-')}</dd>
         <dt>Job</dt><dd>${esc([id.jobStatus, id.jobTitle].filter(Boolean).join(' · ') || '-')}</dd>
         ${r.proxy ? `<dt>Proxy</dt><dd class="mono small">${esc(r.proxy.label)}</dd>` : ''}
@@ -3296,19 +3297,19 @@ function renderLive() {
   fp?.addEventListener('toggle', () => (LIVE.fpOpen = fp.open));
 }
 
-/** live panel "Switch email": pick an unused Temp mail inbox (or make a new one) for this run */
+/** live panel "Switch email": pick another unused Outlook account for this run */
 async function liveSwitchEmail(anchor, d) {
   const list = await api('GET', '/api/mailboxes').catch(() => []);
   const cur = String(d.run.identity?.email || '').toLowerCase();
   const inboxes = list.filter((a) => a.address.toLowerCase() !== cur);
   const onOutlook = list.some((a) => a.provider === 'outlook' && a.address.toLowerCase() === cur) || (S.ol.list || []).some((a) => a.address.toLowerCase() === cur);
+  void onOutlook;
   openInboxPicker(anchor, {
     inboxes,
-    allowNew: true,
-    emptyText: 'No other unused inboxes - make a new one below',
+    emptyText: 'No other unused Outlook accounts - add or sign in some on the Outlook tab',
     onPick: async (v) => {
-      const fresh = v === '__new';
-      const to = fresh ? (onOutlook ? 'the <b>next unused Outlook account</b>' : 'a <b>new</b> Temp mail inbox') : `<b class="mono">${esc(v)}</b>`;
+      const fresh = false;
+      const to = `<b class="mono">${esc(v)}</b>`;
       const res = await askSwitchEmail(d.run.identity.email, to);
       if (!res) return;
       await guard(async () => {

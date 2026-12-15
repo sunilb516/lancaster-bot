@@ -100,7 +100,7 @@ const baseCfg = {
   stepTimeoutMs: 8000,
   browserChannel: 'chromium' as const,
   success: { kind: 'urlContains' as const, value: '/welcome', timeoutMs: 8000 },
-  data: store.defaultDataSettings(),
+  data: { ...store.defaultDataSettings(), emailSource: 'tempmail' as const },
   pacing: { enabled: false, stepMinMs: 0, stepMaxMs: 0, typeMinMs: 0, typeMaxMs: 0 },
 };
 
