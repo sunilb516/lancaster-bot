@@ -202,7 +202,9 @@ b, strong { font-weight: 600; }
 .page-body.narrow > * { max-width: 1080px; }
 
 /* master / detail */
-.md { flex: 1; display: grid; grid-template-columns: var(--list-w) 1fr; min-height: 0; }
+.md { flex: 1; display: grid; grid-template-columns: var(--list-w-user, var(--list-w)) 1fr; min-height: 0; --list-w-cur: var(--list-w-user, var(--list-w)); }
+/* Outlook: a wider list by default (room for the add-accounts box) */
+.md.md-wide { grid-template-columns: var(--list-w-user, 520px) 1fr; --list-w-cur: var(--list-w-user, 520px); }
 .md-list { overflow: auto; border-right: 1px solid var(--line); background: var(--bg-pane); padding: 10px 8px 24px; }
 .md-detail { overflow: auto; min-width: 0; position: relative; }
 .list-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; padding: 12px 10px 6px; }
@@ -1018,3 +1020,10 @@ td .ipick-btn { min-height: 30px; padding: 4px 8px; font-size: 13px; }
 .ab-img img { background: var(--bg-muted); }
 .ab-phone-wrap{display:inline-flex;gap:4px;align-items:center}
 .chip.ab-sync-bad{color:var(--bad);border-color:currentColor}
+/* two-pane screens: drag the line between the list and the detail */
+.md { position: relative; }
+.md-split { position: absolute; top: 0; bottom: 0; left: calc(var(--list-w-cur) - 4px); width: 8px; cursor: col-resize; z-index: 6; }
+.md-split::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .15s; }
+.md-split:hover::after, .md-split.drag::after { background: var(--accent, #4f7cff); }
+body.md-resizing { cursor: col-resize; user-select: none; }
+body.md-resizing iframe { pointer-events: none; }

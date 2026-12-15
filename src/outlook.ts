@@ -93,8 +93,9 @@ export async function addMany(text: string) {
   const updated: string[] = [];
   const skipped: string[] = [];
   for (const raw of String(text ?? '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || /^email\b/i.test(line)) continue;
+    // provider lists: "Account: name@hotmail.com:password" with "-----" lines in between
+    const line = raw.trim().replace(/^(?:account|acc|login|email|mail|user(?:name)?)\s*[:=-]\s*(?=\S+@)/i, '');
+    if (!line || /^email\b/i.test(line) || /^[-=_*#\s]+$/.test(line)) continue;
     const m = /^([^\s:,;|]+@[^\s:,;|]+)\s*[\s:,;|]\s*(.+)$/.exec(line);
     const email = (m?.[1] ?? line).trim();
     const password = (m?.[2] ?? '').trim();

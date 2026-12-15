@@ -214,7 +214,7 @@ function pageHead(title, sub, actions = '') {
 function page({ title, sub, actions, body, list, detail, narrow }) {
   const inner =
     list !== undefined
-      ? `<div class="md"><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div>`
+      ? `<div class="md"><div class="md-split" title="Drag to make the list wider or narrower · double-click to reset"></div><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div>`
       : `<div class="page-body ${narrow ? 'narrow' : ''}" data-keep-scroll="body">${body}</div>`;
   return `<div class="page">${pageHead(title, sub, actions)}${inner}</div>`;
 }
@@ -3566,7 +3566,7 @@ function viewTempMail() {
           .join('')}</tbody></table></div></div>`;
     detail = head + body;
   }
-  return `<div class="page">${pageHead('Temp mail', 'Test tab: make throwaway inboxes with mail.tm’s free API and read the mail they get.')}<div class="md"><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div></div>`;
+  return `<div class="page">${pageHead('Temp mail', 'Test tab: make throwaway inboxes with mail.tm’s free API and read the mail they get.')}<div class="md"><div class="md-split" title="Drag to make the list wider or narrower · double-click to reset"></div><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div></div>`;
 }
 
 Object.assign(ACT, {
@@ -3747,8 +3747,8 @@ function viewOutlook() {
   const busy = o.list.some((a) => a.signingIn || a.queued);
   const list = `<div class="panel" style="margin:4px 2px 10px">
       <label class="field"><span class="label">Add accounts: one “email password” per line</span><textarea data-ol="addText" rows="4" class="mono" style="font-size:12.5px" placeholder="jane.doe@outlook.com  MyPassw0rd!&#10;john.roe@hotmail.com:Secret123">${esc(o.addText)}</textarea></label>
-      <p class="faint small" style="margin:6px 0 0">Also “email:password”, “email,password” or two columns copied from Excel. Passwords are kept encrypted on this PC; adding an address again changes its password.</p>
-      <div class="row" style="margin-top:10px">${btn('olAdd', o.adding ? 'Adding…' : 'Add accounts', { cls: 'primary', ic: 'plus', attrs: o.adding ? 'disabled' : '' })}</div>
+      <p class="faint small" style="margin:6px 0 0">Also “email:password”, “email,password”, two columns copied from Excel, or a provider's .txt list (“Account: email:password”). Passwords are kept encrypted on this PC; adding an address again changes its password.</p>
+      <div class="row" style="margin-top:10px;gap:6px">${btn('olAdd', o.adding ? 'Adding…' : 'Add accounts', { cls: 'primary', ic: 'plus', attrs: o.adding ? 'disabled' : '' })}${btn('olImport', 'Import .txt', { ic: 'upload', attrs: o.adding ? 'disabled' : '', title: 'Pick one or more .txt files with accounts - they are added straight away' })}</div>
     </div>
     <div class="list-head"><span>Accounts</span><span>${o.list.length || ''}</span></div>
     ${
@@ -3823,7 +3823,7 @@ function viewOutlook() {
           .join('')}</tbody></table></div></div>`;
     detail = head + body;
   }
-  return `<div class="page">${pageHead('Outlook', 'Test tab: your own Outlook accounts - read their mail and codes here, and let runs use them.')}<div class="md"><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div></div>`;
+  return `<div class="page">${pageHead('Outlook', 'Test tab: your own Outlook accounts - read their mail and codes here, and let runs use them.')}<div class="md md-wide"><div class="md-split" title="Drag to make the list wider or narrower · double-click to reset"></div><div class="md-list" data-keep-scroll="list">${list}</div><div class="md-detail" data-keep-scroll="detail">${detail}</div></div></div>`;
 }
 
 Object.assign(ACT, {
@@ -3842,6 +3842,21 @@ Object.assign(ACT, {
       S.ol.adding = false;
       render();
     }
+  },
+  olImport: () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.txt,.csv,text/plain';
+    inp.multiple = true;
+    inp.onchange = async () => {
+      const files = [...(inp.files || [])];
+      if (!files.length) return;
+      const text = (await Promise.all(files.map((f) => f.text()))).join('\n');
+      // added like typed-in lines (anything already in the box stays and is added too)
+      S.ol.addText = [S.ol.addText.trim(), text].filter(Boolean).join('\n');
+      await ACT.olAdd();
+    };
+    inp.click();
   },
   olOpen: (el) => {
     if (S.ol.sel === el.dataset.id && !S.ol.msg) return;
@@ -4911,3 +4926,41 @@ async function bootPanel() {
 (PANEL_MODE ? bootPanel() : boot().then(loadLive)).catch((e) => {
   $('#main').innerHTML = `<div class="page"><div class="page-body">${empty('alert', 'Could not load the app', esc(e.message), '<button class="btn primary" onclick="location.reload()">Reload</button>')}</div></div>`;
 });
+
+// ---- two-pane screens (Outlook, Test data, Runs...): drag the split to size the list; remembered on this PC ----
+(() => {
+  const KEY = 'lancaster.listW2';
+  const MIN = 220;
+  const max = () => Math.max(MIN + 40, Math.round(window.innerWidth * 0.7));
+  const apply = (w) => document.documentElement.style.setProperty('--list-w-user', `${Math.min(max(), Math.max(MIN, w))}px`);
+  const saved = Number(localStorage.getItem(KEY));
+  if (saved) apply(saved);
+  document.addEventListener('mousedown', (e) => {
+    const h = e.target.closest?.('.md-split');
+    if (!h || e.button !== 0) return;
+    e.preventDefault();
+    const md = h.closest('.md');
+    const left = md.getBoundingClientRect().left;
+    h.classList.add('drag');
+    document.body.classList.add('md-resizing');
+    let w = 0;
+    const move = (ev) => {
+      w = ev.clientX - left;
+      apply(w);
+    };
+    const up = () => {
+      h.classList.remove('drag');
+      document.body.classList.remove('md-resizing');
+      removeEventListener('mousemove', move);
+      removeEventListener('mouseup', up);
+      if (w) localStorage.setItem(KEY, String(Math.round(Math.min(max(), Math.max(MIN, w)))));
+    };
+    addEventListener('mousemove', move);
+    addEventListener('mouseup', up);
+  });
+  document.addEventListener('dblclick', (e) => {
+    if (!e.target.closest?.('.md-split')) return;
+    localStorage.removeItem(KEY);
+    document.documentElement.style.removeProperty('--list-w-user');
+  });
+})();
