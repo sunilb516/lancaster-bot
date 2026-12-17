@@ -152,7 +152,7 @@ export interface StartOptions {
   /** "Switch email" in the live panel on a run that uses a test-data row: the row gets the new address */
   onEmailSwitched?: (recordId: string, from: string, to: string) => void;
   /** called after each real (non-dry) run that used a test-data row */
-  onRecordDone?: (recordId: string, status: 'used' | 'failed', error: string | undefined, batchId: string) => void;
+  onRecordDone?: (recordId: string, status: 'used' | 'failed' | 'new', error: string | undefined, batchId: string) => void;
 }
 
 export class BatchRunner {
@@ -1655,7 +1655,13 @@ export class BatchRunner {
       // (and so does a failure by a rule set to use it up, e.g. "account put on hold")
       // (a breeder run whose account was made but whose profile didn't open used it up too: the email has an account now)
       const accountMade = run.status === 'failed' && !!run.accountMadeAt;
-      if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy) || accountMade) {
+      // a breeder with no "Call" button gave no phone: the email stays unused, for the next run (it signs in again
+      // with it - "Welcome back" - and goes on to that run's breeder)
+      const noPhone = run.status === 'success' && !!run.breeder && run.breederPhone?.phone === null;
+      if (noPhone) {
+        releaseInbox(run.identity!.email);
+        this.log(`Run #${run.index + 1}: no phone on the profile - ${run.identity!.email} stays unused for another run`, run.index);
+      } else if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy) || accountMade) {
         const by = `${this.batch.configName} #${run.index + 1}${burntBy ? ` - ${burntBy.name}` : accountMade ? " - account made, the breeder profile didn't open" : ''}`;
         if (markInboxUsed(run.identity!.email, by)) this.log(`Run #${run.index + 1}: ${sourceLabel(findMailbox(run.identity!.email)?.kind ?? 'tempmail')} ${run.identity!.email} marked used${burntBy ? ` (${burntBy.name})` : ''}`, run.index);
       } else releaseInbox(run.identity!.email);
@@ -1668,7 +1674,7 @@ export class BatchRunner {
       }
       if (record && !dryRun && (run.status === 'success' || run.status === 'failed')) {
         try {
-          this.opts.onRecordDone?.(record.id, run.status === 'success' || run.accountMadeAt ? 'used' : 'failed', run.error, this.batch.id);
+          this.opts.onRecordDone?.(record.id, noPhone ? 'new' : run.status === 'success' || run.accountMadeAt ? 'used' : 'failed', run.error, this.batch.id);
         } catch (e) {
           this.log(`Run #${run.index + 1}: could not update the test-data row: ${(e as Error).message}`, run.index);
         }

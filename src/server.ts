@@ -484,11 +484,12 @@ app.post('/api/suggest', h((req) => {
 
 /** Mark a test-data row used/failed after a real run. */
 function recordDone(datasetId: string) {
-  return (recordId: string, status: 'used' | 'failed', error: string | undefined, batchId: string) => {
+  return (recordId: string, status: 'used' | 'failed' | 'new', error: string | undefined, batchId: string) => {
     const d = datasets.get(datasetId);
     const r = d?.records.find((x) => x.id === recordId);
     if (!d || !r) return;
-    Object.assign(r, { status, lastError: status === 'failed' ? error : undefined, lastBatchId: batchId, usedAt: new Date().toISOString() });
+    // 'new': the run went fine but the row is to be used again (a breeder without a phone)
+    Object.assign(r, { status, lastError: status === 'failed' ? error : undefined, lastBatchId: batchId, usedAt: status === 'new' ? undefined : new Date().toISOString() });
     datasets.save(d);
     emit('dataset', { id: d.id });
   };
