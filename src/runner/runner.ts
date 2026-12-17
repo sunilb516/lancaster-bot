@@ -908,6 +908,28 @@ export class BatchRunner {
       if (!otpOverridden()) primeMailbox(run.identity!.email); // Outlook: note the mail already there, before the code is asked for
     };
 
+    /** Open a breeder's profile; a timeout reloads the page (up to 3 tries) instead of failing straight away.
+     *  The later tries wait only for the page itself, not for every last file the page asks for. */
+    const openProfile = async (pg: Page, b: { name: string; url: string }, stepIndex: number) => {
+      const timeout = Math.max(config.stepTimeoutMs, 45_000);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          if (attempt === 1) await pg.goto(b.url, { waitUntil: 'load', timeout });
+          else if (pg.url().split('#')[0] === b.url.split('#')[0]) await pg.reload({ waitUntil: 'domcontentloaded', timeout });
+          else await pg.goto(b.url, { waitUntil: 'domcontentloaded', timeout });
+          return;
+        } catch (e) {
+          if (this.stopped) throw new Error('Stopped');
+          const msg = (e as Error).message.split('\n')[0];
+          if (attempt >= 3) throw e;
+          push({ stepIndex, action: 'goto', field: 'none', status: 'rule', message: `${b.name}'s profile didn't load (${msg}) - reloading (try ${attempt + 1} of 3)` });
+          this.log(`Run #${run.index + 1}: ${b.name}'s profile didn't load - reloading (try ${attempt + 1} of 3)`, run.index);
+          this.live(run, `Reloading ${b.name}'s profile (try ${attempt + 1} of 3)…`);
+          await pg.waitForTimeout(1500).catch(() => {});
+        }
+      }
+    };
+
     try {
       if (!precheck) await takeInbox();
       const sameProxy = again === 'same' ? this.runProxy.get(run.index) : undefined;
@@ -930,7 +952,7 @@ export class BatchRunner {
         if (run.proxy) trim.heavy = true; // only the button matters here: no photos / video through the proxy
         const t0 = Date.now();
         try {
-          await page.goto(pre.url, { waitUntil: 'load', timeout: Math.max(config.stepTimeoutMs, 45_000) });
+          await openProfile(page, pre, 0);
         } catch (e) {
           // nothing signed up and no email taken - "Retry" on the run tries this breeder again
           if (this.stopped) throw new Error('Stopped');
@@ -1609,7 +1631,7 @@ export class BatchRunner {
         this.log(`Run #${run.index + 1}: opening breeder profile ${target.url}`, run.index);
         const t0 = Date.now();
         try {
-          await page.goto(target.url, { waitUntil: 'load', timeout: Math.max(config.stepTimeoutMs, 45_000) });
+          await openProfile(page, target, last);
         } catch (e) {
           run.failedStep = last;
           throw new Error(`Couldn't open ${target.name}'s profile (${target.url}): ${(e as Error).message.split('\n')[0]}`);
