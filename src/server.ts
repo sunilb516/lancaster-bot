@@ -612,9 +612,8 @@ app.post('/api/runs', h((req) => {
   const records: TestRecord[] | undefined = manualRec ? [manualRec] : undefined;
   if (!records && !dryRun) {
     const free = unusedForPickers().filter((a) => !ol.isClaimed(a.address)).length;
-    const need = runCfg.count;
+    // (breeders without a "Call" button are skipped before signing up and take no account, so one is enough to start)
     if (!free) throw bad('No unused Outlook account left - add accounts on the Outlook tab (and sign them in)');
-    if (breeders && free < need) throw bad(`Only ${plural(free, 'unused Outlook account')} left, but ${plural(need, 'breeder')} were picked - add accounts on the Outlook tab, or pick fewer breeders`);
   }
 
   const runner = new BatchRunner(

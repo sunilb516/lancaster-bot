@@ -239,25 +239,29 @@ console.log('\n4d) Breeder runs (Breeders tab): after "Welcome back", open the b
     { id: 11, name: 'Amos', url: `${origin}/breeder/amos` },
     { id: 12, name: 'Eli', url: 'http://127.0.0.1:1/nobody-here' }, // can't be opened
     { id: 13, name: 'Sunny', url: `${origin}/breeder/sunny` },
+    { id: 14, name: 'Quiet', url: `${origin}/breeder/quiet` }, // no "Call" button
   ];
+  const madeBefore = mock.registered.length;
   const done: { id: number; email?: string; at: number }[] = [];
   const t0 = Date.now();
   const br = new BatchRunner(
     { flow, site, rules: store.rules.all(), config: { ...baseCfg, count: 99 }, dryRun: false, breeders: picked, onBreederDone: (b, _id, email) => done.push({ id: b.id, email, at: Date.now() }) },
     quiet,
   );
-  check(br.batch.total === 3 && br.batch.runs.every((r, k) => r.breeder?.id === picked[k].id), 'one run per picked breeder (not the setup\'s count)');
+  check(br.batch.total === 4 && br.batch.runs.every((r, k) => r.breeder?.id === picked[k].id), 'one run per picked breeder (not the setup\'s count)');
   await br.start();
-  const [a, e, s] = br.batch.runs;
+  const [a, e, s, q] = br.batch.runs;
   for (const r of br.batch.runs) console.log(`   #${r.index + 1} ${r.breeder?.name.padEnd(6)} ${r.status}${r.error ? `  ERR: ${r.error}` : ''}`);  const hits = mock.profileHits.filter((h) => h.at >= t0).map((h) => h.slug);
-  check(a.status === 'success' && s.status === 'success' && hits.join() === 'amos,sunny', `the profiles of the picked breeders were opened, in order (${hits.join(', ')})`);
+  check(a.status === 'success' && s.status === 'success' && hits.join() === 'amos,amos,sunny,sunny,quiet', `each profile looked at before signing up, and opened again after (${hits.join(', ')})`);
+  check(q.status === 'success' && q.breederPhone?.phone === null && !q.identity && q.log.some((l) => /no "Call" button.*sign-up skipped/.test(l.message ?? '')), 'no "Call" button → done without signing up, no email taken');
+  check(mock.registered.length - madeBefore === 2, `only the breeders with a "Call" button got an account (${mock.registered.length - madeBefore})`);
+  check(a.breederPhone?.phone === '7175550123' || /717/.test(a.breederPhone?.phone ?? ''), `the number read from the "Call" pop-up after signing up (${a.breederPhone?.phone})`);
   check(a.log.some((l) => /Welcome back.*run succeeded/.test(l.message ?? '')) && a.log.some((l) => /opened Amos's profile and stayed 3 s/.test(l.message ?? '')), 'after "Welcome back" → profile opened, stayed 3 s');
   const hitA = mock.profileHits.find((h) => h.slug === 'amos' && h.at >= t0)!;
   check(new Date(a.finishedAt!).getTime() - hitA.at >= 2900, 'the run ends only after the 3 s on the profile');
-  check(e.status === 'failed' && /Couldn't open Eli's profile/.test(e.error ?? '') && !e.breederVisitedAt, `a profile that doesn't load → run failed (${e.error})`);
-  check(done.map((d) => d.id).join() === '11,13' && done.every((d) => !!d.email), 'only the breeders whose profile was opened count as done');
-  check(!!usedAt(a.identity!.email) && !!usedAt(s.identity!.email), "the successful breeder runs' inboxes are used");
-  check(!!usedAt(e.identity!.email) && new Set(br.batch.runs.map((r) => r.identity!.email)).size === 3, 'account made but profile not opened → its inbox is used too (never given to another run)');
+  check(e.status === 'failed' && /Couldn't open Eli's profile/.test(e.error ?? '') && !e.breederVisitedAt && !isInbox(e.identity!.email), `a profile that doesn't load → run failed before signing up, no email taken (${e.error})`);
+  check(done.map((d) => d.id).join() === '11,13,14' && !!done[0].email && !!done[1].email && !done[2].email, 'the breeders whose profile was looked at count as done (the one without "Call" with no email)');
+  check(!!usedAt(a.identity!.email) && !!usedAt(s.identity!.email) && a.identity!.email !== s.identity!.email, "the successful breeder runs' inboxes are used");
 
   // "Take over" while on the profile: the run must wait for you, not finish and close
   const tk = new BatchRunner({ flow, site, rules: store.rules.all(), config: baseCfg, dryRun: false, breeders: [{ id: 21, name: 'Owen', url: `${origin}/breeder/owen` }] }, quiet);

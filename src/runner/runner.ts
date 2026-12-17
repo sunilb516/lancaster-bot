@@ -85,21 +85,22 @@ function usPhone(s: string) {
 
 /** Breeder profile: press its "Call" button and read the numbers from the "Phone details" pop-up
  *  (its tel:/sms: links, or the numbers written in it). hasCall false = the profile has no "Call" button. */
-async function readBreederPhone(page: Page, waitMs = 8000): Promise<{ hasCall: boolean; phones: string[] }> {
+/** The breeder profile's "Call" button, once it shows (null = none within `waitMs`). */
+async function findCallButton(page: Page, waitMs = 8000, stop?: () => boolean) {
   const call = page
     .getByRole('button', { name: /^\s*call\s*$/i })
     .or(page.locator('a:not([href^="tel:"]):not([href^="sms:"])').filter({ hasText: /^\s*call\s*$/i }))
     .first();
-  const until = Date.now() + waitMs;
-  let seen = false;
-  while (Date.now() < until) {
-    if (await call.isVisible().catch(() => false)) {
-      seen = true;
-      break;
-    }
+  for (const until = Date.now() + waitMs; Date.now() < until && !stop?.(); ) {
+    if (await call.isVisible().catch(() => false)) return call;
     await page.waitForTimeout(300);
   }
-  if (!seen) return { hasCall: false, phones: [] };
+  return null;
+}
+
+async function readBreederPhone(page: Page, waitMs = 8000): Promise<{ hasCall: boolean; phones: string[] }> {
+  const call = await findCallButton(page, waitMs);
+  if (!call) return { hasCall: false, phones: [] };
   await call.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
   await call.click({ timeout: 6000 }).catch(() => call.evaluate((el) => (el as HTMLElement).click()));
   const links = page.locator('a[href^="tel:"], a[href^="sms:"]');
@@ -856,6 +857,7 @@ export class BatchRunner {
     const otpIdx = steps.findIndex((s) => s.field === 'otp');
     const emailIdx = steps.findIndex((s) => s.field === 'email' && s.action === 'fill');
     let emailSwaps = 0; // "Too many failed log in attempts": emails swapped for another one in this run
+    let signupSkipped = false; // breeder run: the profile had no "Call" button, so no account was made or taken
     let stepSignal: StepSignal | undefined; // the step that is running now (the watcher can cut its wait short)
     run.mode = 'auto';
     run.cursor = 0;
@@ -892,8 +894,11 @@ export class BatchRunner {
       this.live(run);
     };
 
-    try {
+    // breeder runs look at the profile first (below) and take an account only when it has a "Call" button
+    const precheck = !!run.breeder && !dryRun && !again;
+    const takeInbox = async () => {
       if (needInbox) {
+        needInbox = false;
         const source = this.mailSource();
         this.live(run, `Taking an unused ${sourceLabel(source)} for this run…`);
         run.identity!.email = await claimMailbox(source);
@@ -901,6 +906,10 @@ export class BatchRunner {
         this.save();
       }
       if (!otpOverridden()) primeMailbox(run.identity!.email); // Outlook: note the mail already there, before the code is asked for
+    };
+
+    try {
+      if (!precheck) await takeInbox();
       const sameProxy = again === 'same' ? this.runProxy.get(run.index) : undefined;
       let page: Page;
       if (proxyCfg && sameProxy) {
@@ -910,6 +919,45 @@ export class BatchRunner {
       } else page = proxyCfg ? await this.connectViaProxy(run, proxyCfg, openContext) : await openContext();
       this.trackExitIp(run, page);
       this.trackSeen(run, page);
+
+      // breeder runs: look at the breeder's profile first - no "Call" button means no phone to get, so no
+      // sign-up and no Outlook account used: the run is done and the next breeder is next
+      const pre = run.breeder;
+      if (pre && precheck) {
+        this.live(run, `Checking ${pre.name}'s profile for a "Call" button…`);
+        this.log(`Run #${run.index + 1}: checking ${pre.name}'s profile before signing up - ${pre.url}`, run.index);
+        const wasHeavy = trim.heavy;
+        if (run.proxy) trim.heavy = true; // only the button matters here: no photos / video through the proxy
+        const t0 = Date.now();
+        try {
+          await page.goto(pre.url, { waitUntil: 'load', timeout: Math.max(config.stepTimeoutMs, 45_000) });
+        } catch (e) {
+          // nothing signed up and no email taken - "Retry" on the run tries this breeder again
+          if (this.stopped) throw new Error('Stopped');
+          throw new Error(`Couldn't open ${pre.name}'s profile (${pre.url}) before signing up: ${(e as Error).message.split('\n')[0]}`);
+        }
+        if (this.stopped) throw new Error('Stopped');
+        {
+          const call = await findCallButton(page, 10_000, () => this.stopped);
+          if (this.stopped) throw new Error('Stopped');
+          if (!call) {
+            run.breederVisitedAt = new Date().toISOString();
+            run.breederPhone = { phone: null, phones: [] };
+            run.note = 'No phone available - the profile has no "Call" button (checked before signing up, no email used)';
+            signupSkipped = true;
+            run.identity = undefined; // no account was taken (the made-up email would only confuse)
+            push({ stepIndex: 0, action: 'goto', field: 'none', status: 'rule', message: `no "Call" button on ${pre.name}'s profile - no phone available, sign-up skipped`, ms: Date.now() - t0 });
+            this.log(`Run #${run.index + 1}: ${pre.name} - no "Call" button, no phone available - skipped without signing up`, run.index);
+            run.status = 'success';
+            return;
+          }
+          push({ stepIndex: 0, action: 'goto', field: 'none', status: 'ok', message: `${pre.name}'s profile has a "Call" button - signing up`, ms: Date.now() - t0 });
+          this.log(`Run #${run.index + 1}: ${pre.name} has a "Call" button - signing up`, run.index);
+        }
+        trim.heavy = wasHeavy;
+      }
+
+      if (precheck) await takeInbox();
       const pace = this.pacing;
       const ctx = {
         page,
@@ -1703,7 +1751,9 @@ export class BatchRunner {
       // a breeder with no "Call" button gave no phone: the email stays unused, for the next run (it signs in again
       // with it - "Welcome back" - and goes on to that run's breeder)
       const noPhone = run.status === 'success' && !!run.breeder && run.breederPhone?.phone === null;
-      if (noPhone) {
+      if (signupSkipped) {
+        /* no email was taken */
+      } else if (noPhone) {
         releaseInbox(run.identity!.email);
         this.log(`Run #${run.index + 1}: no phone on the profile - ${run.identity!.email} stays unused for another run`, run.index);
       } else if (run.status === 'success' || run.status === 'dry-run-ok' || (run.status === 'failed' && burntBy) || accountMade) {
@@ -1712,7 +1762,7 @@ export class BatchRunner {
       } else releaseInbox(run.identity!.email);
       if (run.breeder && run.status === 'success' && run.breederVisitedAt) {
         try {
-          this.opts.onBreederDone?.(run.breeder, this.batch.id, run.identity?.email, run.breederPhone);
+          this.opts.onBreederDone?.(run.breeder, this.batch.id, signupSkipped ? undefined : run.identity?.email, run.breederPhone);
         } catch {
           /* only a record of it */
         }

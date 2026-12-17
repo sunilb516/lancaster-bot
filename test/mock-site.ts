@@ -131,11 +131,14 @@ $('c4').addEventListener('click', async () => {
 
   app.get('/signup', (_req, res) => res.type('html').send(page()));
   app.get('/welcome', (_req, res) => res.type('html').send('<h1>Welcome! Your account is ready.</h1>'));
-  // a breeder's profile page (breeder runs open it after the account is made)
+  // a breeder's profile page (breeder runs look at it before signing up, and open it again after):
+  // a "Call" button with the number in a pop-up - except "quiet", which has none
   const profileHits: { slug: string; at: number }[] = [];
   app.get('/breeder/:slug', (req, res) => {
     profileHits.push({ slug: req.params.slug, at: Date.now() });
-    res.type('html').send(`<h1>Breeder ${req.params.slug}</h1>`);
+    const call = req.params.slug === 'quiet' ? '' : `<button onclick="document.getElementById('pd').hidden=false">Call</button>
+      <div id="pd" role="dialog" hidden><h2>Phone details</h2><a href="tel:+17175550123">(717) 555-0123</a></div>`;
+    res.type('html').send(`<h1>Breeder ${req.params.slug}</h1>${call}`);
   });
 
   app.post('/api/send-code', (req, res) => {
