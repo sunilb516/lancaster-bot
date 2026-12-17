@@ -4616,6 +4616,10 @@ function abSelBar() {
   return `<div class="ab-selbar ${over ? 'over' : ''}">
       <span class="ab-selbar-n">${icon('check', 14)}<b>${plural(n, 'breeder')}</b> selected${other ? ` <span class="faint">(${other} from other days)</span>` : ''}</span>
       ${btn('abSelClear', 'Clear', { cls: 'ghost tiny' })}
+      ${(() => {
+        const done = [...S.ab.sel.keys()].filter((k) => S.ab.visits.has(String(S.ab.sel.get(k)?.id)));
+        return done.length ? btn('abSelDropDone', `Unselect done (${done.length})`, { cls: 'ghost tiny', ic: 'x', title: 'Unselect the breeders that already had a successful bot run' }) : '';
+      })()}
       ${over ? `<span class="ab-selbar-warn">${icon('alert', 13)} Only ${plural(cap, 'unused test-data row')} - unselect ${n - cap}</span>` : cap !== Infinity ? `<span class="faint small">${n} of ${plural(cap, 'unused row')}</span>` : ''}
       <span class="grow"></span>
       <span class="faint small">Bot setup</span>
@@ -4860,6 +4864,12 @@ Object.assign(ACT, {
     S.ab.sel.clear();
     abRedrawResults();
   },
+  abSelDropDone: () => {
+    let n = 0;
+    for (const [k, b] of [...S.ab.sel]) if (S.ab.visits.has(String(b.id))) S.ab.sel.delete(k), n++;
+    abRedrawResults();
+    toast(`Unselected ${plural(n, 'breeder')} that already had a successful run`);
+  },
   abSync: async (el) => {
     const id = el.dataset.id;
     el.disabled = true;
@@ -4897,7 +4907,7 @@ Object.assign(ACT, {
   },
   abStart: async () => {
     const cfg = S.configs.find((c) => c.id === S.ab.cfg);
-    const list = [...S.ab.sel.values()];
+    let list = [...S.ab.sel.values()];
     if (!cfg || !list.length) return;
     await loadDatasets(); // rows may have been used since
     if (list.length > abRowCap()) {
@@ -4906,14 +4916,28 @@ Object.assign(ACT, {
     }
     const done = list.filter((b) => S.ab.visits.has(String(b.id)));
     const names = list.slice(0, 8).map((b) => `<div class="small">${esc(b.name)}${S.ab.visits.has(String(b.id)) ? ' <span class="faint">(already done)</span>' : ''}</div>`).join('') + (list.length > 8 ? `<div class="faint small">and ${list.length - 8} more</div>` : '');
+    const skipId = `skipdone${Date.now()}`;
+    let skipDone = done.length > 0;
+    const onSkip = (e) => e.target.id === skipId && (skipDone = e.target.checked);
+    document.addEventListener('change', onSkip, true);
     const ok = await ask(
       `Start a run for ${plural(list.length, 'breeder')}?`,
       `<b>${esc(cfg.name)}</b> runs its flow once per selected breeder (${plural(list.length, 'run')}) - only these breeders. When the account is made (the "Welcome back" message), the run opens that breeder's profile, waits for it to load and 3 more seconds, and only then counts as a success.
-      ${done.length ? `<p class="small" style="color:var(--warn);margin:8px 0 0">${plural(done.length, 'breeder')} already had a successful run.</p>` : ''}
+      ${done.length ? `<p class="small" style="color:var(--warn);margin:8px 0 0">${plural(done.length, 'breeder')} already had a successful run.</p>
+        <label class="flag" style="margin-top:6px"><input type="checkbox" id="${skipId}" checked> Leave out the ${plural(done.length, 'breeder')} already done (run ${plural(list.length - done.length, 'breeder')})</label>` : ''}
       <div style="margin-top:8px">${names}</div>`,
       { confirmText: `Start ${plural(list.length, 'run')}` },
     );
+    document.removeEventListener('change', onSkip, true);
     if (!ok) return;
+    if (skipDone) {
+      for (const [k, b] of [...S.ab.sel]) if (S.ab.visits.has(String(b.id))) S.ab.sel.delete(k);
+      list = list.filter((b) => !S.ab.visits.has(String(b.id)));
+      if (!list.length) {
+        abRedrawResults();
+        return toast('Every selected breeder already had a successful run - nothing to start', true);
+      }
+    }
     await startBatch({ configId: cfg.id, breeders: list, ...(S.ab.browser ? { browser: S.ab.browser } : {}) });
     S.ab.sel.clear();
     toast(`Started ${plural(list.length, 'breeder run')}`);
