@@ -69,7 +69,7 @@ class RestartRun extends Error {
 const MAX_JOIN_RESTARTS = 3;
 const ruleFailure = (r: Rule) => new RuleFailure(`Rule "${r.name}" triggered`, r);
 import { installFlashCatcher } from './executor';
-import { resendCode, resolve, signedInHeader, wrongCodeShown } from './executor';
+import { resendCode, resolve, signedInHeader, tooManyAttemptsShown, wrongCodeShown } from './executor';
 import { collectPageDiag, describeSelector, detectHumanCheck, detectRule, dismissConsentBanner, executeStep, handleProvinceGate, isEndRule, JOIN_BUTTON, PROVINCE_GATE_CHOICE, waitForJoinOpened, matchRuleNow, waitForPageReady, watchNetwork, type StepSignal } from './executor';
 import { fitToExit, localTimeZone, nextFingerprint } from './fingerprint';
 import { stealthScript } from './stealth';
@@ -854,6 +854,8 @@ export class BatchRunner {
     const triedCodes = new Set<string>();
     let codeRetries = 0;
     const otpIdx = steps.findIndex((s) => s.field === 'otp');
+    const emailIdx = steps.findIndex((s) => s.field === 'email' && s.action === 'fill');
+    let emailSwaps = 0; // "Too many failed log in attempts": emails swapped for another one in this run
     let stepSignal: StepSignal | undefined; // the step that is running now (the watcher can cut its wait short)
     run.mode = 'auto';
     run.cursor = 0;
@@ -1203,6 +1205,49 @@ export class BatchRunner {
         }
         // let the site answer the submit before judging the page (an old error message may still be on screen)
         if (net) await net.settle();
+        // "Too many failed log in attempts" after the email's (or the code's) Continue: the site blocked this email
+        // for now - mark it used, go on with the next unused Outlook account; none left (or 3 swaps) → pause for you
+        const clicksAfter = (k: number) => k >= 0 && i > k && step.action === 'click' && steps.slice(k + 1, i + 1).every((s) => s.action === 'click');
+        if (!manualStep && !dryRun && !cutSeen && emailIdx >= 0 && (clicksAfter(emailIdx) || clicksAfter(otpIdx))) {
+          const emailBoxGone = async () => !(await page.locator('input[type="email"], input[autocomplete="email"], input[name*="email" i]').first().isVisible().catch(() => false));
+          const blockedMsg = await orCut(tooManyAttemptsShown(page, clicksAfter(otpIdx) ? 1500 : 3500, clicksAfter(otpIdx) ? undefined : emailBoxGone));
+          if (blockedMsg && !cutSeen) {
+            const old = run.identity.email;
+            if (markInboxUsed(old, `${this.batch.configName} #${run.index + 1} - "${blockedMsg}"`)) this.log(`Run #${run.index + 1}: ${old} marked used - "${blockedMsg}"`, run.index);
+            emailSwaps++;
+            const next = emailSwaps <= 3 ? await claimMailbox(findMailbox(old)?.kind ?? this.mailSource()).catch(() => null) : null;
+            // the code page has no email box: start the flow over (same browser); else back to the email step
+            const back = clicksAfter(otpIdx) ? 0 : emailIdx;
+            if (!next) {
+              const why = emailSwaps > 3 ? 'it happened with 3 emails in a row' : 'no other unused, signed-in Outlook account is free';
+              if (this.isHeadless()) {
+                run.failedStep = i;
+                throw new Error(`"${blockedMsg}" for ${old} (marked used) - ${why}`);
+              }
+              push({ stepIndex: i, action: step.action, field: step.field, status: 'failed', message: `"${blockedMsg}" for ${old} (marked used) - ${why} - paused for you` });
+              this.handOver(run, back, `The site said "${blockedMsg}" for ${old} - it's marked used, and ${why}. Add or sign in an Outlook account, then use “Switch email” and “Resume auto”.`, `"${blockedMsg}" - no email to switch to, paused for you`);
+              i = back;
+              continue;
+            }
+            run.identity.email = next;
+            if (!otpOverridden()) primeMailbox(next);
+            if (run.recordId) {
+              try {
+                this.opts.onEmailSwitched?.(run.recordId, old, next);
+              } catch {
+                /* the run goes on with the new address anyway */
+              }
+            }
+            triedCodes.clear();
+            codeRetries = 0;
+            push({ stepIndex: i, action: step.action, field: step.field, status: 'rule', message: `"${blockedMsg}" for ${old} - marked it used, going on with ${next} (${emailSwaps}/3)` });
+            this.log(`Run #${run.index + 1}: "${blockedMsg}" - email switched ${old} → ${next}`, run.index);
+            this.live(run, `Switched to ${next} - typing it in…`);
+            i = back;
+            readyUrl = page.url();
+            continue;
+          }
+        }
         // the click(s) right after the verification code: "Wrong code" → take the newest code from the mailbox and
         // enter it again (a code mailed earlier was replaced by a newer one); after 3 tries the run pauses for you
         if (!manualStep && !dryRun && !cutSeen && otpIdx >= 0 && i > otpIdx && step.action === 'click' && steps.slice(otpIdx + 1, i + 1).every((s) => s.action === 'click')) {

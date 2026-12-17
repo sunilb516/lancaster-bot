@@ -679,6 +679,21 @@ export async function wrongCodeShown(page: Page, ms: number): Promise<string | n
   return null;
 }
 
+const TOO_MANY = /too many (?:failed |unsuccessful )?(?:log ?in |sign ?in |login )?(?:attempts|tries|requests)/i;
+
+/** "Too many failed log in attempts" (the site blocked this email for now) within `ms`: the message, else null */
+export async function tooManyAttemptsShown(page: Page, ms: number, movedOn?: () => Promise<boolean>): Promise<string | null> {
+  const msg = page.getByText(TOO_MANY).first();
+  const start = Date.now();
+  for (const end = start + ms; ; ) {
+    if (await msg.isVisible().catch(() => false)) return ((await msg.innerText().catch(() => '')) || 'Too many failed log in attempts').replace(/\s+/g, ' ').trim().slice(0, 90);
+    if (Date.now() >= end) return null;
+    // the site took it and went on (e.g. the email box is gone): no message coming
+    if (movedOn && Date.now() - start > 800 && (await movedOn().catch(() => false))) return null;
+    await sleep(250);
+  }
+}
+
 /** "Resend code": waits (up to 75 s) for its countdown to end, then presses it. false when there's no such button. */
 export async function resendCode(page: Page, signal?: StepSignal, say?: (m: string) => void): Promise<boolean> {
   const btn = page.getByRole('button', { name: /resend/i }).or(page.getByRole('link', { name: /resend/i })).first();
