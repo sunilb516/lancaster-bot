@@ -9,7 +9,7 @@ const fieldName = (s: Step) =>
   s.selector?.label?.trim() ||
   'recorded';
 import { acceptTerms, clickContinue, logInInstead, updateJobInfo } from './recovery';
-import { blockHeavyResources, hitRotateUrl, lookupExit, parseProxyList, pickProxy, recentExitIps, type PwProxy } from '../proxy';
+import { hitRotateUrl, trimTraffic, lookupExit, parseProxyList, pickProxy, recentExitIps, type PwProxy } from '../proxy';
 import { batches, newId, SHOTS_DIR, usedFingerprints } from '../store';
 import { recordToIdentity } from '../dataset';
 import type { Batch, BreederTarget, DataSettings, ExitIp, SeenFingerprint, Flow, NetworkMode, Pacing, ProxySettings, Rule, RunCommand, RunConfig, RunResult, Site, Step, StepLog, TestRecord } from '../types';
@@ -789,6 +789,8 @@ export class BatchRunner {
     let context: BrowserContext | undefined;
     let openedPage: Page | undefined;
     let blocked = 0;
+    // proxy data: photos / video / fonts skipped with "Save data", and always once the account is made
+    const trim = { heavy: !!proxyCfg?.saveData };
     const openContext = async (proxy?: PwProxy): Promise<Page> => {
       if (context) {
         await context.close().catch(() => {});
@@ -818,7 +820,7 @@ export class BatchRunner {
         if (r) this.log(`Run #${run.index + 1}: "${r.name}" seen on the page`, run.index);
       }).catch(() => {});
       if (this.stopped) throw new Error('Stopped'); // Stop came in while the context was being created
-      if (proxy && proxyCfg?.saveData) await blockHeavyResources(c, () => blocked++);
+      if (proxy) await trimTraffic(c, trim, () => blocked++);
       // Playwright quirk: if the context is closed (Stop) while newPage() is opening the tab,
       // newPage() never settles - the run would hang forever. Treat the close as "stopped".
       const closed = new Promise<never>((_, reject) => c.once('close', () => reject(new Error('Stopped'))));
@@ -1503,6 +1505,11 @@ export class BatchRunner {
       if (target && !dryRun) {
         const last = Math.max(0, steps.length - 1);
         run.accountMadeAt = new Date().toISOString(); // from here on the email has an account, whatever happens next
+        // signed in: the breeder's profile is only read (the "Call" number) - no photos, video or fonts through the proxy
+        if (run.proxy && !trim.heavy) {
+          trim.heavy = true;
+          push({ stepIndex: last, action: 'goto', field: 'none', status: 'rule', message: 'signed in - photos, video and fonts are no longer loaded (saves proxy data)' });
+        }
         if (this.stopped) throw new Error('Stopped');
         this.live(run, `Opening ${target.name}'s profile…`);
         this.log(`Run #${run.index + 1}: opening breeder profile ${target.url}`, run.index);
@@ -1623,9 +1630,9 @@ export class BatchRunner {
       this.ctl.delete(run.index);
       this.lastEndedByYou = byYou || this.stopped;
       this.live(run);
-      if (run.proxy && proxyCfg?.saveData) {
+      if (run.proxy && blocked) {
         run.proxy.blocked = blocked;
-        this.log(`Run #${run.index + 1}: save-data skipped ${blocked} image/video/font file(s)`, run.index);
+        this.log(`Run #${run.index + 1}: ${blocked} file(s) not loaded through the proxy (ads, trackers, Google/Facebook${trim.heavy ? ', photos, video, fonts' : ''})`, run.index);
       }
       // dry run from the app: leave the window open so you can see where it ended
       // (not when you ended it yourself with "Mark done / failed": then it closes straight away)

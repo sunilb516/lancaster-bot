@@ -124,6 +124,14 @@ export async function launchBrowser(choice: string | undefined, launchOpts: Laun
         'permissions.default.camera': 2,
         'permissions.default.microphone': 2,
         'permissions.default.xr': 2,
+        // no video codec download (OpenH264, ~2 MB a run through the proxy) and no other background updates
+        'media.gmp-gmpopenh264.enabled': false,
+        'media.gmp-gmpopenh264.autoupdate': false,
+        'media.gmp-manager.updateEnabled': false,
+        'media.gmp-manager.url': 'data:text/plain,',
+        'app.update.enabled': false,
+        'extensions.update.enabled': false,
+        'browser.safebrowsing.downloads.remote.enabled': false,
         ...rest.firefoxUserPrefs,
       },
     };

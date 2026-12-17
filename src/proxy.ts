@@ -192,6 +192,59 @@ export function isBlockable(resourceType: string, url: string) {
   return true;
 }
 
+/**
+ * Side services a sign-up doesn't need - ads, tracking, analytics, surveys, chat widgets, payment widgets,
+ * "Sign in with Google" - each page pulls megabytes from them through the paid proxy. Never blocked: the site
+ * itself and CAPTCHA / bot checks (Google's /recaptcha/ paths, hCaptcha, Cloudflare...).
+ */
+const SIDE_HOSTS = new RegExp(
+  '(^|\\.)(' +
+    [
+      // Google: ads, analytics, tag manager, One Tap sign-in (google.com itself only outside /recaptcha/)
+      'google\\.com', 'googletagmanager\\.com', 'google-analytics\\.com', 'analytics\\.google\\.com', 'doubleclick\\.net',
+      'googleadservices\\.com', 'googlesyndication\\.com', 'googleoptimize\\.com', 'youtube\\.com', 'ytimg\\.com',
+      // Meta, TikTok, Bing, Pinterest, Snap, Reddit, X/Twitter, LinkedIn
+      'facebook\\.net', 'facebook\\.com', 'fbcdn\\.net', 'instagram\\.com', 'tiktok\\.com', 'tiktokcdn\\.com', 'bing\\.com', 'clarity\\.ms',
+      'pinterest\\.com', 'pinimg\\.com', 'snapchat\\.com', 'sc-static\\.net', 'redditstatic\\.com', 'reddit\\.com', 'twitter\\.com', 'ads-twitter\\.com', 'licdn\\.com', 'linkedin\\.com',
+      // analytics / session replay / surveys / chat / marketing
+      'amplitude\\.com', 'segment\\.com', 'segment\\.io', 'mixpanel\\.com', 'hotjar\\.com', 'hotjar\\.io', 'fullstory\\.com', 'heap\\.io', 'heapanalytics\\.com',
+      'survicate\\.com', 'survicate-cdn\\.com', 'intercom\\.io', 'intercomcdn\\.com', 'zendesk\\.com', 'zdassets\\.com', 'hubspot\\.com', 'hs-scripts\\.com', 'hs-analytics\\.net',
+      'klaviyo\\.com', 'braze\\.com', 'onesignal\\.com', 'newrelic\\.com', 'nr-data\\.net', 'quantserve\\.com', 'criteo\\.com', 'criteo\\.net', 'taboola\\.com', 'outbrain\\.com',
+      // payments (not part of signing up) and the Firefox video codec download
+      'stripe\\.com', 'stripe\\.network', 'openh264\\.org',
+    ].join('|') +
+    ')$',
+  'i',
+);
+
+/** a side service (see SIDE_HOSTS) - never a CAPTCHA */
+export function isSideService(url: string) {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(u.protocol) || NEVER_BLOCK.test(u.hostname)) return false;
+  if (/(^|\.)(google|gstatic|recaptcha)\.(com|net)$/i.test(u.hostname) && u.pathname.includes('/recaptcha')) return false;
+  return SIDE_HOSTS.test(u.hostname);
+}
+
+/**
+ * Proxy runs: what isn't loaded through the paid proxy. Side services (ads, Facebook, Google, analytics...) never;
+ * images, video and fonts while `trim.heavy` is on ("Save data", and always once the account is made).
+ */
+export async function trimTraffic(ctx: BrowserContext, trim: { heavy: boolean }, onBlocked: () => void) {
+  await ctx.route('**/*', (route) => {
+    const req = route.request();
+    if (isSideService(req.url()) || (trim.heavy && isBlockable(req.resourceType(), req.url()))) {
+      onBlocked();
+      return route.abort('blockedbyclient');
+    }
+    return route.fallback();
+  });
+}
+
 /** Skip images, video/audio and fonts in this context. Scripts, styles, pages and form submits still load. */
 export async function blockHeavyResources(ctx: BrowserContext, onBlocked: () => void) {
   await ctx.route('**/*', (route) => {
