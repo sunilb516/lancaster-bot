@@ -331,7 +331,6 @@ const opts = (list, sel, val = (x) => x.id, lab = (x) => x.name) => list.map((x)
 const NAV = [
   { group: null, items: [['home', 'Overview', 'home']] },
   { group: 'Build', items: [['sites', 'Sites', 'globe', 'mainOnly'], ['flows', 'Flows', 'flow'], ['rules', 'Edge-case rules', 'shield']] },
-  { group: 'Data', items: [['data', 'Test data', 'table']] },
   { group: 'Run', items: [['configs', 'Bot setup', 'sliders'], ['runs', 'Runs', 'activity']] },
   { group: 'Network', items: [['proxy', 'Proxy', 'network']] },
   { group: 'Mail', items: [['outlook', 'Outlook', 'mail']] },
@@ -365,7 +364,7 @@ function navCount(tab) {
 }
 
 /** a locked variant keeps it simple: only these screens */
-const VARIANT_TABS = ['breeders', 'data', 'runs', 'outlook', 'proxy'];
+const VARIANT_TABS = ['breeders', 'runs', 'outlook', 'proxy'];
 const tabShown = (tab, only) => (LOCKED() ? VARIANT_TABS.includes(tab) : only !== 'mainOnly' || !LOCKED());
 function renderNav() {
   $('#tabs').innerHTML = NAV.filter((g) => !(g.mainOnly && LOCKED()) && g.items.some(([tab, , , only]) => tabShown(tab, only))).map(
@@ -541,6 +540,7 @@ function applyVariant() {
 
 function setTab(t) {
   if (t === 'tempmail') t = 'outlook'; // Temp mail is gone: Outlook accounts only
+  if (t === 'data') t = LOCKED() ? 'breeders' : 'configs'; // Test data is gone: runs take Outlook accounts
   if (!VIEWS[t]) t = LOCKED() ? 'breeders' : 'home';
   if (LOCKED() && !VARIANT_TABS.includes(t)) t = 'breeders';
   S.tab = t;
@@ -685,7 +685,6 @@ function viewHome() {
           { done: S.sites.length > 0, t: 'Add a staging site', d: 'The URL where signup starts.', tab: 'sites' },
           { done: S.flows.length > 0, t: 'Record a flow', d: 'Sign up once by hand; every click and field is captured.', tab: 'flows' },
         ]),
-    { done: S.datasets.some((d) => d.summary.total) || S.configs.some((c) => c.dataSource !== 'dataset'), t: 'Prepare test data', d: 'Type in or import accounts, or let the bot generate them.', tab: 'data', optional: true },
     { done: S.configs.length > 0, t: 'Create a bot setup', d: 'Pick the flow, data, job combinations and run settings.', tab: 'configs' },
     { done: S.runs.length > 0, t: 'Run it', d: 'Start with a dry run - it stops before submitting.', tab: 'runs' },
   ];
@@ -1578,16 +1577,7 @@ function configForm() {
           <div class="grid2">${inp('pacing.typeMinMs', 'Between keystrokes - min (ms)', 'number', 'min="0" step="10"')}${inp('pacing.typeMaxMs', 'max (ms)', 'number', 'min="0" step="10"')}</div>
           <div class="grid2" title="After a click on Next / Continue / Create account (or any step flagged Rules or Submit), once the page has finished loading">${inp('pacing.afterClickMinMs', 'After Next / Continue / Submit - min (ms)', 'number', 'min="0" step="100"')}${inp('pacing.afterClickMaxMs', 'max (ms)', 'number', 'min="0" step="100"')}</div>
         </div>`)}
-      ${setting('Account data', 'Where the email and the first and last name come from.', `<div class="grid3">
-        ${sel('dataSource', 'Source', [['generated', 'Generate automatically'], ['dataset', 'Use my test data']])}
-        ${
-          c.dataSource === 'dataset'
-            ? `<label class="field"><span class="label">Test-data set</span><select data-cfg="datasetId"><option value="">Choose a set…</option>${opts(S.datasets, c.datasetId)}</select></label>
-               ${sel('datasetPick', 'Rows to use', [['new', 'Only unused rows'], ['newAndFailed', 'Unused and failed rows']])}`
-            : ''
-        }
-      </div>
-      ${c.dataSource === 'dataset' ? datasetInfo(c) : generatedDataFields(c, d, cat)}`)}
+      ${setting('Account data', 'Every run takes an unused account from the Outlook tab; the names and other details are made up as it runs.', generatedDataFields(c, d, cat))}
       ${S.preview ? previewTable() : ''}
     </div>`;
 }
@@ -2457,7 +2447,7 @@ const ACT = {
     S.config = clone(S.configs.find((c) => c.id === el.dataset.id));
     S.config.data = { ...S.catalog.defaultData, ...S.config.data };
     S.config.network ??= 'direct';
-    S.config.dataSource ??= 'generated';
+    S.config.dataSource = 'generated'; // test-data sets are gone
     S.config.datasetPick ??= 'new';
     fitRunCount(S.config); // rows may have been used since: never more runs than rows ready
     if (!S.catalog.browsers.some((b) => b.value === S.config.browserChannel)) S.config.browserChannel = S.catalog.browsers[0]?.value ?? 'chromium';
@@ -4088,7 +4078,6 @@ const tourSteps = () => {
       tab: 'rules', sel: ['.rule', '.page-body'], title: 'Edge-case rules',
       body: 'What the bot does when the site shows something, e.g. <i>email already exists</i> → new email and retry. There are none built in: add your own here.',
     },
-    { tab: 'data', sel: ['.page-actions', '.page-body'], title: 'Test data', body: 'Optional: type in or import your own accounts (Excel / CSV), one row per run. Rows are marked used or failed as runs take them. Without it, the bot makes up fresh data for every run.' },
     { tab: 'configs', sel: ['.page-actions', '.md-list', '.page-body'], title: 'Bot setup', body: 'A saved recipe for a batch: the flow, how many runs and how many at once, browser, connection, data and job combinations. Start a batch from here.' },
     { tab: 'runs', sel: ['.md', '.page-body'], title: 'Runs', body: 'Live progress of every batch, the step-by-step log of each run, a screenshot of the final page, and Excel / CSV export of the accounts created.' },
     { tab: 'proxy', sel: ['textarea[data-px=list]', '.page-body'], title: 'Proxy', body: 'Paste your proxies, one per line (<code>host:port:user:pass</code>). With <b>Connection = Proxy</b>, every run gets a fresh session and so a new IP; <b>Test proxies</b> checks them all.' },

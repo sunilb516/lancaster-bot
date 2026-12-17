@@ -56,6 +56,10 @@ function closeOrphanBatches(keep?: (id: string) => boolean) {
  * First start (no test-data sets yet): a "Sample test data" set with made-up accounts, so a new user can run
  * the bot straight away. Created once - deleting it doesn't bring it back.
  */
+/** Test data is gone: every bot setup that used a test-data set now makes up names and takes an Outlook account. */
+for (const c of configs.all())
+  if (c.dataSource === 'dataset') configs.upsert({ ...c, dataSource: 'generated', datasetId: undefined, count: Math.max(1, Number(c.count) || 0) });
+
 function seedSampleDataset(rows = 20) {
   const marker = path.join(DATA_DIR, 'sample-data-seeded');
   if (fs.existsSync(marker)) return;
@@ -533,8 +537,7 @@ app.post('/api/runs', h((req) => {
     manual?: Partial<TestRecord>; // flow test with values typed in by the user instead of generated ones
     retryOf?: { batchId?: string; index?: number }; // "Retry" on a failed run: that run once more, as a new batch
   };
-  // Retry: the same bot setup, the same breeder, and the same test-data row when it isn't used up
-  let retryRecordId: string | undefined;
+  // Retry: the same bot setup and the same breeder (a fresh Outlook account and names)
   if (body.retryOf) {
     const old = active.get(String(body.retryOf.batchId))?.batch ?? batches.get(String(body.retryOf.batchId));
     const r = old?.runs[Number(body.retryOf.index)];
@@ -545,7 +548,6 @@ app.post('/api/runs', h((req) => {
     body.configId = old.configId;
     body.dryRun = false;
     body.breeders = r.breeder ? [r.breeder] : undefined;
-    retryRecordId = r.recordId;
   }
   const { configId, flowId, dryRun, network: netOverride, browser: browserOverride, manual, breeders: breederIn } = body;
   let manualRec: TestRecord | undefined;
@@ -605,40 +607,19 @@ app.post('/api/runs', h((req) => {
   const runCfg = breeders ? { ...runCfg0b, count: breeders.length, name: `${config?.name ?? "Run"} · ${body.retryOf ? 'retry · ' : ''}${plural(breeders.length, 'breeder')}` } : runCfg0b;
   if (!allowedBrowser(runCfg.browserChannel)) throw browserNotAllowed();
 
-  // test data entered by the user: one valid, not-yet-used row per run
-  let records: TestRecord[] | undefined;
-  let dataset: { id: string; name: string } | undefined;
-  if (manualRec) {
-    records = [manualRec]; // one run with exactly these values; nothing is marked used anywhere
-  } else if (config?.dataSource === 'dataset') {
-    const ds = config.datasetId ? datasets.get(config.datasetId) : null;
-    if (!ds) throw bad('This bot setup uses your test data, but no test-data set is selected (or it was deleted)');
-    // rows already taken by a batch that is still running are skipped
-    const busy = new Set([...active.values()].flatMap((r) => r.batch.runs.map((x) => x.recordId).filter(Boolean)));
-    let rows = eligibleRecords(ds, config.datasetPick ?? 'new').filter((r) => !busy.has(r.id));
-    if (dryRun && !rows.length) {
-      const errs = validateRecords(ds.records); // a dry run submits nothing, so any valid row will do
-      rows = ds.records.filter((r) => !errs[r.id]);
-    }
-    if (!rows.length) {
-      const s = datasetSummary(ds);
-      throw bad(`No rows ready to run in "${ds.name}" (${s.total} rows: ${s.used} used, ${s.failed} failed, ${s.invalid} with errors). Add rows or mark rows as unused on the Test data tab.`);
-    }
-    if (breeders && rows.length < breeders.length)
-      throw bad(`"${ds.name}" has ${plural(rows.length, 'row')} ready to run, but ${plural(breeders.length, 'breeder')} were picked - add rows, or pick fewer breeders`);
-    // no run count for test data: every unused row runs (a breeder run: one row per picked breeder)
-    // a retry takes the failed run's own row again (unless it got used meanwhile), else the next free one
-    const same = retryRecordId ? ds.records.find((x) => x.id === retryRecordId && x.status !== 'used' && !busy.has(x.id)) : undefined;
-    if (same) rows = [same, ...rows.filter((x) => x.id !== same.id)];
-    records = dryRun || body.retryOf ? rows.slice(0, 1) : breeders ? rows.slice(0, breeders.length) : rows;
-    dataset = { id: ds.id, name: ds.name };
+  // no test-data sets any more: each run makes up its names and takes an unused Outlook account
+  // (a flow test with values typed in by the user runs with exactly those)
+  const records: TestRecord[] | undefined = manualRec ? [manualRec] : undefined;
+  if (!records && !dryRun) {
+    const free = unusedForPickers().filter((a) => !ol.isClaimed(a.address)).length;
+    const need = runCfg.count;
+    if (!free) throw bad('No unused Outlook account left - add accounts on the Outlook tab (and sign them in)');
+    if (breeders && free < need) throw bad(`Only ${plural(free, 'unused Outlook account')} left, but ${plural(need, 'breeder')} were picked - add accounts on the Outlook tab, or pick fewer breeders`);
   }
 
   const runner = new BatchRunner(
     {
-      flow, site, rules: rules.all(), config: runCfg, dryRun: !!dryRun, network, proxy, records, dataset,
-      onRecordDone: dataset ? recordDone(dataset.id) : undefined,
-      onEmailSwitched: dataset ? rowEmailSwitched(dataset.id) : undefined,
+      flow, site, rules: rules.all(), config: runCfg, dryRun: !!dryRun, network, proxy, records,
       breeders,
       onBreederDone: (b, batchId, email, ph) =>
         breederVisits.upsert({
