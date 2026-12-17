@@ -1080,15 +1080,18 @@ export class BatchRunner {
           continue;
         }
 
+        // past the code step ("What are you looking for", the names, "Create my account") the bot doesn't linger:
+        // short gaps and pauses there (the email → code screen keeps its full timing)
+        const brisk = !manualStep && otpIdx >= 0 && i > otpIdx;
         // never act on a half-loaded page: after any navigation wait for the full load first
         if (step.action !== 'goto' && page.url() !== readyUrl) {
           this.live(run, 'Waiting for the page to finish loading…');
-          await orCut(waitForPageReady(page, config.stepTimeoutMs));
+          await orCut(waitForPageReady(page, config.stepTimeoutMs, brisk ? 1000 : 4000));
         }
         // a "prove you're human" check → hand this run to you (the bot never touches it)
         if (!manualStep && (await this.handOverIfHumanCheck(run, page, i))) continue;
         // a person reads the page / moves to the next field before acting (not when you press "Run step")
-        if (pace.enabled && acted && !manualStep) await orCut(page.waitForTimeout(between(pace.stepMinMs, pace.stepMaxMs)));
+        if (pace.enabled && acted && !manualStep) await orCut(page.waitForTimeout(brisk ? between(150, 400) : between(pace.stepMinMs, pace.stepMaxMs)));
         // "slow motion" setting: an extra fixed pause between steps (dry runs without pacing: at least 150 ms)
         const slow = dryRun && !pace.enabled ? Math.max(config.slowMoMs || 0, 150) : config.slowMoMs || 0;
         if (slow > 0 && acted && !manualStep) await orCut(page.waitForTimeout(slow));
@@ -1274,13 +1277,15 @@ export class BatchRunner {
           if (opened) this.joinRestarts.delete(run.index);
         }
         // let the site answer the submit before judging the page (an old error message may still be on screen)
-        if (net) await net.settle();
+        if (net) await net.settle(brisk ? 5000 : 10000, brisk ? 300 : 500);
         // "Too many failed log in attempts" after the email's (or the code's) Continue: the site blocked this email
         // for now - mark it used, go on with the next unused Outlook account; none left (or 3 swaps) → pause for you
         const clicksAfter = (k: number) => k >= 0 && i > k && step.action === 'click' && steps.slice(k + 1, i + 1).every((s) => s.action === 'click');
         if (!manualStep && !dryRun && !cutSeen && emailIdx >= 0 && (clicksAfter(emailIdx) || clicksAfter(otpIdx))) {
           const emailBoxGone = async () => !(await page.locator('input[type="email"], input[autocomplete="email"], input[name*="email" i]').first().isVisible().catch(() => false));
-          const blockedMsg = await orCut(tooManyAttemptsShown(page, clicksAfter(otpIdx) ? 1500 : 3500, clicksAfter(otpIdx) ? undefined : emailBoxGone));
+          // after the code: the code boxes gone means the site took it and moved on - no message coming
+          const codeBoxGone = async () => !(await page.locator('[data-lh-otp], input[autocomplete="one-time-code"]').count().catch(() => 0));
+          const blockedMsg = await orCut(tooManyAttemptsShown(page, clicksAfter(otpIdx) ? 1500 : 3500, clicksAfter(otpIdx) ? codeBoxGone : emailBoxGone));
           if (blockedMsg && !cutSeen) {
             const old = run.identity.email;
             if (markInboxUsed(old, `${this.batch.configName} #${run.index + 1} - "${blockedMsg}"`)) this.log(`Run #${run.index + 1}: ${old} marked used - "${blockedMsg}"`, run.index);
@@ -1345,8 +1350,8 @@ export class BatchRunner {
         }
         // a click that moves the form on: let the site finish processing that page before the next step
         if (pace.enabled && !manualStep && step.action === 'click' && (ruleStep || PAGE_BUTTON.test((step.selector?.text ?? '').trim()))) {
-          await orCut(waitForPageReady(page, config.stepTimeoutMs, 3000));
-          if (!cutSeen) await orCut(page.waitForTimeout(between(pace.afterClickMinMs ?? 1500, pace.afterClickMaxMs ?? 3500)));
+          await orCut(waitForPageReady(page, config.stepTimeoutMs, brisk ? 1000 : 3000));
+          if (!cutSeen) await orCut(page.waitForTimeout(brisk ? between(300, 700) : between(pace.afterClickMinMs ?? 1500, pace.afterClickMaxMs ?? 3500)));
         }
         if (step.waitAfterMs && !cutSeen) await orCut(page.waitForTimeout(step.waitAfterMs));
         if (cutSeen) {

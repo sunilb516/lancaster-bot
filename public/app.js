@@ -693,7 +693,7 @@ function viewHome() {
   const body = `
     <div class="stats">
       <div class="stat"><div class="stat-label">${icon('flow', 14)}Flows</div><div class="stat-value">${S.flows.length}<small>${plural(S.sites.length, 'site')}</small></div></div>
-      <div class="stat"><div class="stat-label">${icon('table', 14)}Test rows ready</div><div class="stat-value">${ready}<small>${plural(S.datasets.length, 'set')}</small></div></div>
+      <div class="stat"><div class="stat-label">${icon('mail', 14)}Outlook accounts ready</div><div class="stat-value">${S.ol.list.filter((a) => !a.usedAt && a.status === 'ready').length}<small>of ${S.ol.list.length}</small></div></div>
       <div class="stat ok"><div class="stat-label">${icon('users', 14)}Accounts created</div><div class="stat-value">${created}</div></div>
       <div class="stat ${failed ? 'bad' : ''}"><div class="stat-label">${icon('alert', 14)}Failed runs</div><div class="stat-value">${failed}</div></div>
     </div>
@@ -4052,39 +4052,40 @@ main.addEventListener('change', (e) => {
 const tourSteps = () => {
   const name = S.catalog.variant?.name ?? 'Lancaster Helper';
   const locked = LOCKED();
+  // main: only in the full app · locked: only in a variant · tab: a variant only shows its own tabs (VARIANT_TABS)
   const all = [
-    { title: `Welcome to ${esc(name)}`, body: `A quick look around - about a minute. Use <b>Next</b> / <b>Back</b> or the arrow keys; <b>Esc</b> closes the tour.` },
-    { tab: 'home', sel: '.stats', title: 'Overview', body: 'Your flows, test rows ready to use, accounts created and failed runs at a glance.' },
+    { title: `Welcome to ${esc(name)}`, body: locked ? 'A quick look around - about a minute. Pick breeders, start a run, and the bot signs up with one of your Outlook accounts and brings their phone number back to Airbreed. Use <b>Next</b> / <b>Back</b> or the arrow keys; <b>Esc</b> closes the tour.' : 'A quick look around - about a minute. Use <b>Next</b> / <b>Back</b> or the arrow keys; <b>Esc</b> closes the tour.' },
+    { tab: 'home', sel: '.stats', title: 'Overview', body: 'Your flows, the Outlook accounts ready for runs, accounts created and failed runs at a glance.' },
     { tab: 'home', sel: '.steps-list', title: 'Getting set up', body: 'The way from a fresh start to a running batch. <b>Start</b> / <b>Open</b> takes you to the right screen.' },
     { main: true, tab: 'sites', sel: ['.page-actions .btn', '.empty .btn', '.page-body'], title: 'Sites', body: 'Add the staging site: a name and the URL where signup starts. Flows are recorded against a site.' },
     { main: true, tab: 'flows', sel: '#recbox', title: 'Record a flow', body: 'Pick a site and press <b>Record</b>. A browser opens: sign up once by hand, including the final submit, then <b>Stop &amp; save</b>. Every click and field is captured.' },
+    { main: true, tab: 'flows', sel: ['.md-list'], title: 'Saved flows', body: 'Every recorded flow. Open one to check its field types and test it.' },
     {
-      tab: 'flows', sel: ['.md-list'], title: locked ? 'Your flows' : 'Saved flows',
-      body: locked ? 'The signup journeys you can run. Open one to see its steps and test it.' : 'Every recorded flow. Open one to check its field types and test it.',
+      main: true, tab: 'flows', flow: true, sel: '.detail-body .toolbar', title: 'Test a flow',
+      body: 'Run the flow once while you watch. <b>Dry run</b> fills every field and stops right before the final submit; <b>Real submit</b> creates an account. Choose the connection and browser here.',
     },
-    {
-      tab: 'flows', flow: true, sel: '.detail-body .toolbar', title: 'Test a flow',
-      body: 'Run the flow once while you watch. <b>Dry run</b> fills every field and stops right before the final submit; <b>Real submit</b> creates an account. Choose the data, connection and browser here.',
-    },
-    {
-      tab: 'flows', flow: true, sel: '.mapping', title: 'Field mapping',
-      body: locked ? 'Which form fields the flow fills on every run - email, password, name, date of birth and so on.' : 'Every required field should be filled by a step. Red chips are fields no step fills yet.',
-    },
+    { main: true, tab: 'flows', flow: true, sel: '.mapping', title: 'Field mapping', body: 'Every required field should be filled by a step. Red chips are fields no step fills yet.' },
     {
       main: true, tab: 'flows', flow: true, sel: 'table.steps', title: 'Steps',
       body: 'Replayed top to bottom. <b>Field type</b> decides where each value comes from on every run. Flags: <b>Submit</b> (a dry run stops here), <b>Rules</b> (check the edge-case rules after this click), <b>Optional</b>, <b>Type slowly</b>.',
     },
     {
-      tab: 'rules', sel: ['.rule', '.page-body'], title: 'Edge-case rules',
-      body: 'What the bot does when the site shows something, e.g. <i>email already exists</i> → new email and retry. There are none built in: add your own here.',
+      main: true, tab: 'rules', sel: ['.rule', '.page-body'], title: 'Edge-case rules',
+      body: 'What the bot does when the site shows something, e.g. <i>account put on hold</i> → fail the run and use the email up. Add your own here.',
     },
-    { tab: 'configs', sel: ['.page-actions', '.md-list', '.page-body'], title: 'Bot setup', body: 'A saved recipe for a batch: the flow, how many runs and how many at once, browser, connection, data and job combinations. Start a batch from here.' },
-    { tab: 'runs', sel: ['.md', '.page-body'], title: 'Runs', body: 'Live progress of every batch, the step-by-step log of each run, a screenshot of the final page, and Excel / CSV export of the accounts created.' },
-    { tab: 'proxy', sel: ['textarea[data-px=list]', '.page-body'], title: 'Proxy', body: 'Paste your proxies, one per line (<code>host:port:user:pass</code>). With <b>Connection = Proxy</b>, every run gets a fresh session and so a new IP; <b>Test proxies</b> checks them all.' },
-    { main: true, tab: 'variants', sel: ['.md-list', '.page-body'], title: 'Variants', body: 'Make a separate app for testers: pick its flows and browsers, then build an .exe. They can test and run those flows, but not add sites or record and edit flows.' },
+    { main: true, tab: 'configs', sel: ['.page-actions', '.md-list', '.page-body'], title: 'Bot setup', body: 'A saved recipe for a batch: the flow, how many runs and how many at once, browser and connection. Every run takes an unused Outlook account and makes up the names as it goes.' },
+    { tab: 'outlook', sel: ['textarea[data-ol=addText]', '.md-list'], title: 'Outlook accounts', body: 'The emails runs sign up with. Paste them as <code>email password</code>, one per line, or press <b>Import .txt</b> for a provider\'s list. Each run takes one unused account and reads its verification code from it.' },
+    { tab: 'outlook', sel: ['.md-list .list-head', '.md-list'], title: 'Sign them in', body: 'An account must be <b>Signed in</b> before a run can use it: press <b>Sign in all</b> (one window after another). Used accounts show <b>used</b>; <b>Remove used</b> clears them out. Click an account to read its mail.' },
+    { tab: 'proxy', sel: ['textarea[data-px=list]', '.page-body'], title: 'Proxy', body: 'Paste your proxies, one per line (<code>host:port:user:pass</code>). Every run gets a fresh session and so a new IP; <b>Test proxies</b> checks them all. <b>Don\'t load images…</b> saves proxy data.' },
+    { tab: 'breeders', sel: ['.ab-top', '.ab-login', '.page-body'], title: 'Breeders', body: 'New and updated breeders from the Airbreed portal (sign in with your Airbreed account first). Pick the day with the arrows, and <b>Refresh</b> for the latest.' },
+    { tab: 'breeders', sel: ['.ab-filters', '.page-body'], title: 'Find the right breeders', body: 'Search and filter by state, breed, price, phone or last call. <b>Bot run: Not done</b> hides the breeders a run already did.' },
+    { tab: 'breeders', sel: ['.ab-selbar', '#abResults', '.page-body'], title: 'Start a run', body: 'Tick breeders (or the box in the header for all shown). A bar appears at the bottom: pick the bot setup and browser, then <b>Start run</b> - one run per breeder. <b>Unselect done</b> drops the ones already done.' },
+    { tab: 'breeders', sel: ['#abResults', '.page-body'], title: 'What a run does', body: 'It first opens the breeder\'s profile. No <b>Call</b> button → <i>No phone available</i>, nothing signed up and no email used. Otherwise it signs up with an Outlook account, presses <b>Call</b> and saves the number to Airbreed - you see it in the <b>Phone</b> column.' },
+    { tab: 'runs', sel: ['.md', '.page-body'], title: 'Runs', body: 'Live progress of every batch and the step-by-step log of each run. A failed run has <b>Retry</b>; <b>Take over</b> lets you finish a run by hand. Export the results to Excel / CSV.' },
+    { main: true, tab: 'variants', sel: ['.md-list', '.page-body'], title: 'Variants', body: 'Make a separate, simple app for others: pick its bot setups and browsers, then build an .exe. It only has Breeders, Runs, Outlook and Proxy.' },
     { sel: '[data-tour-start]', title: 'That’s it', body: 'Open this tour again any time from here.' },
   ];
-  return all.filter((s) => !(s.main && locked) && (!s.flow || S.flows.length));
+  return all.filter((s) => !(s.main && locked) && !(s.locked && !locked) && (!locked || !s.tab || VARIANT_TABS.includes(s.tab)) && (!s.flow || S.flows.length));
 };
 
 const T = { on: false, i: 0, steps: [], timer: 0, scrolled: -1 };
@@ -4609,7 +4610,6 @@ function abSelBar() {
         const done = [...S.ab.sel.keys()].filter((k) => S.ab.visits.has(String(S.ab.sel.get(k)?.id)));
         return done.length ? btn('abSelDropDone', `Unselect done (${done.length})`, { cls: 'ghost tiny', ic: 'x', title: 'Unselect the breeders that already had a successful bot run' }) : '';
       })()}
-      ${over ? `<span class="ab-selbar-warn">${icon('alert', 13)} Only ${plural(cap, 'unused test-data row')} - unselect ${n - cap}</span>` : cap !== Infinity ? `<span class="faint small">${n} of ${plural(cap, 'unused row')}</span>` : ''}
       <span class="grow"></span>
       <span class="faint small">Bot setup</span>
       <div class="ab-cfgpick">${pickBtn(cfg ? `${esc(cfg.name)} <span class="faint">· ${esc(flowName(cfg.flowId))}</span>` : '', 'data-act="abCfgPick"', S.configs.length ? 'Pick a bot setup' : 'No bot setups yet')}</div>

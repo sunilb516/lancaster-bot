@@ -339,7 +339,7 @@ export async function resolve(page: Page, sel: SelectorSet, timeoutMs: number, a
   // its loose fallbacks ("Continue", a label) could match a button of the page before, still on screen - the run
   // would then jump ahead on the wrong page. Only after a while are the fallbacks tried too (the site may have changed).
   const solid = [sel.css, ...(sel.alternates ?? [])].map((s) => s?.trim() ?? '').filter((s) => SOLID.test(s) && !MADE_UP_ID.test(s));
-  const looseAfter = solid.length ? Date.now() + Math.min(10_000, timeoutMs / 2) : 0;
+  let looseAfter = solid.length ? Date.now() + Math.min(10_000, timeoutMs / 2) : 0;
   for (;;) {
     if (signal?.aborted) throw new Error(signal.reason ?? 'Step interrupted');
     let hiddenMatches = 0;
@@ -352,6 +352,9 @@ export async function resolve(page: Page, sel: SelectorSet, timeoutMs: number, a
           if (count > 0) {
             hiddenMatches += count;
             hiddenHit ??= c.first();
+            // the step's own (solid) element is on the page, only hidden - e.g. a radio under a styled card:
+            // this is the right page, so the label / text fallbacks may be used straight away
+            if (Date.now() < looseAfter && /^(radio|checkbox)$/i.test(sel.inputType ?? '')) looseAfter = 0;
           }
         } catch {
           /* invalid selector or detached frame - try next */
@@ -669,7 +672,7 @@ export async function wrongCodeShown(page: Page, ms: number): Promise<string | n
   for (const end = Date.now() + ms; Date.now() < end; ) {
     if (await msg.isVisible().catch(() => false)) return ((await msg.innerText().catch(() => '')) || 'Wrong code').replace(/\s+/g, ' ').trim().slice(0, 80);
     const boxes = await page.locator('[data-lh-otp]').count().catch(() => 0);
-    if (!boxes && Date.now() > end - ms + 1500) {
+    if (!boxes && Date.now() > end - ms + 700) {
       // single code box (no marks): keep looking the whole time; boxes gone → moved on
       const single = await page.locator('input[autocomplete="one-time-code"]').count().catch(() => 0);
       if (!single) return null;
