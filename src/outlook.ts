@@ -67,7 +67,8 @@ async function passwordOf(a: OutlookAccount): Promise<string> {
 
 // ---------- accounts ----------
 
-export const publicAccount = ({ secret, ...a }: OutlookAccount) => ({ ...a, signingIn: signingIn === a.id, queued: queue.includes(a.id) });
+// (taken off the queue but not "signing in" yet: still shown as waiting, so the screen keeps watching it)
+export const publicAccount = ({ secret, ...a }: OutlookAccount) => ({ ...a, signingIn: signingIn === a.id, queued: queue.includes(a.id) || (starting === a.id && signingIn !== a.id) });
 export const list = () => outlookAccounts.all().map(publicAccount).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
 const getAcc = (id: string) => {
@@ -578,6 +579,7 @@ export async function signIn(id: string) {
 /** sign-ins waiting their turn ("Sign in all"): one window after another */
 let queue: string[] = [];
 let pumping = false;
+let starting: string | null = null; // the account the queue just handed to signIn()
 export function startSignIn(ids: string[]) {
   for (const id of ids) if (outlookAccounts.get(id) && id !== signingIn && !queue.includes(id)) queue.push(id);
   if (!pumping) void pump();
@@ -589,7 +591,10 @@ async function pump() {
     while (queue.length) {
       const id = queue.shift()!;
       if (!outlookAccounts.get(id)) continue;
-      await signIn(id).catch(() => {}); // the error is saved on the account
+      starting = id;
+      await signIn(id)
+        .catch(() => {}) // the error is saved on the account
+        .finally(() => void (starting = null));
     }
   } finally {
     pumping = false;

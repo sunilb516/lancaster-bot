@@ -3722,7 +3722,8 @@ setInterval(() => {
   if (S.tab === 'outlook' && S.ol.sel && S.ol.auto && !S.ol.msg && !document.hidden && olSelReady()) olLoadMsgs();
 }, 8000);
 setInterval(async () => {
-  if (!S.ol.list.some((a) => a.signingIn || a.queued)) return;
+  // (also for a while after "Sign in" was pressed: the window may not have started yet)
+  if (!S.ol.list.some((a) => a.signingIn || a.queued) && !(Date.now() < (S.ol.watchUntil || 0))) return;
   const was = olSel()?.status;
   await loadOutlook().catch(() => {});
   if (S.tab === 'outlook') {
@@ -3865,6 +3866,7 @@ Object.assign(ACT, {
     return olLoadMsgs(true);
   },
   olSignIn: async (el) => {
+    S.ol.watchUntil = Date.now() + 20_000;
     await api('POST', '/api/outlook/signin', { ids: [el.dataset.id] });
     await loadOutlook();
     toast('A browser window opens on Outlook’s sign-in - finish anything Microsoft asks there');
@@ -3872,6 +3874,7 @@ Object.assign(ACT, {
   },
   olSignInAll: async () => {
     const ids = S.ol.list.filter((a) => a.status !== 'ready' && !a.signingIn && !a.queued).map((a) => a.id);
+    S.ol.watchUntil = Date.now() + 20_000;
     const r = await api('POST', '/api/outlook/signin', { ids });
     await loadOutlook();
     toast(`Signing in ${plural(r.queued, 'account')}, one window after another`);
