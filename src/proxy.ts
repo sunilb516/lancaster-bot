@@ -230,15 +230,33 @@ export function isSideService(url: string) {
   return SIDE_HOSTS.test(u.hostname);
 }
 
+// a transparent 1×1 picture made here (nothing through the proxy): the page sees its photo "load" as normal -
+// some sites keep buttons or forms hidden while a photo is loading or after one fails
+const BLANK_GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+const BLANK_SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+
 /**
- * Proxy runs: what isn't loaded through the paid proxy. Side services (ads, Facebook, Google, analytics...) never;
- * images, video and fonts while `trim.heavy` is on ("Save data", and always once the account is made).
+ * Proxy runs: what isn't loaded through the paid proxy.
+ * - side services (ads, Facebook, Google, analytics...): never
+ * - photos: a blank stand-in, while `trim.heavy` ("Save data", and always once the account is made)
+ * - video / audio: not loaded, while `trim.heavy`
+ * - fonts: still loaded during the sign-up (button text must show); not loaded once `trim.signedIn`
  */
-export async function trimTraffic(ctx: BrowserContext, trim: { heavy: boolean }, onBlocked: () => void) {
+export async function trimTraffic(ctx: BrowserContext, trim: { heavy: boolean; signedIn?: boolean }, onBlocked: () => void) {
   await ctx.route('**/*', (route) => {
     const req = route.request();
-    if (isSideService(req.url()) || (trim.heavy && isBlockable(req.resourceType(), req.url()))) {
+    const url = req.url();
+    if (isSideService(url)) {
       onBlocked();
+      return route.abort('blockedbyclient');
+    }
+    const type = req.resourceType();
+    if (trim.heavy && isBlockable(type, url) && (type !== 'font' || trim.signedIn)) {
+      onBlocked();
+      if (type === 'image') {
+        const svg = /\.svg(\?|#|$)/i.test(url);
+        return route.fulfill({ status: 200, contentType: svg ? 'image/svg+xml' : 'image/gif', body: svg ? BLANK_SVG : BLANK_GIF, headers: { 'cache-control': 'max-age=3600', 'access-control-allow-origin': '*' } });
+      }
       return route.abort('blockedbyclient');
     }
     return route.fallback();

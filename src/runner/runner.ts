@@ -790,7 +790,7 @@ export class BatchRunner {
     let openedPage: Page | undefined;
     let blocked = 0;
     // proxy data: photos / video / fonts skipped with "Save data", and always once the account is made
-    const trim = { heavy: !!proxyCfg?.saveData };
+    const trim = { heavy: !!proxyCfg?.saveData, signedIn: false };
     const openContext = async (proxy?: PwProxy): Promise<Page> => {
       if (context) {
         await context.close().catch(() => {});
@@ -1506,6 +1506,7 @@ export class BatchRunner {
         const last = Math.max(0, steps.length - 1);
         run.accountMadeAt = new Date().toISOString(); // from here on the email has an account, whatever happens next
         // signed in: the breeder's profile is only read (the "Call" number) - no photos, video or fonts through the proxy
+        trim.signedIn = true; // fonts too from here on
         if (run.proxy && !trim.heavy) {
           trim.heavy = true;
           push({ stepIndex: last, action: 'goto', field: 'none', status: 'rule', message: 'signed in - photos, video and fonts are no longer loaded (saves proxy data)' });
