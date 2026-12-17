@@ -4230,6 +4230,7 @@ S.ab = {
   sel: new Map(), // breeders picked for a run: key → { id, name, url } (kept when the day changes)
   visits: new Map(), // breeder id → its successful run (account made, profile opened)
   cfg: localStorage.getItem('lancaster.abConfig') || '', // bot setup used for breeder runs
+  browser: localStorage.getItem('lancaster.abBrowser') || '', // '' = the bot setup's own browser
   date: '',
   f: (() => {
     try {
@@ -4585,6 +4586,22 @@ function abCapMsg() {
 }
 const abPick1 = (b) => ({ id: b.id, name: b.display_name || `Breeder ${b.id}`, url: abProfile(b) });
 
+/** the browser for breeder runs: the bot setup's own, or one picked here (only browsers found on this PC) */
+function abBrowserSelect(cfg) {
+  const list = BROWSER_OPTS();
+  if (S.ab.browser && !list.some(([v, , ok]) => v === S.ab.browser && ok)) S.ab.browser = '';
+  const own = cfg ? browserLabel(cfg.browserChannel) : '';
+  return `<select data-ab-browser title="Which browser the runs open" style="width:auto;min-width:150px">
+    <option value="" ${S.ab.browser ? '' : 'selected'}>${esc(own ? `Bot setup's (${own})` : "Bot setup's")}</option>
+    ${list.map(([v, l, ok]) => `<option value="${esc(v)}" ${v === S.ab.browser ? 'selected' : ''} ${ok ? '' : 'disabled'}>${esc(l)}</option>`).join('')}
+  </select>`;
+}
+document.addEventListener('change', (e) => {
+  const sel = e.target.closest?.('[data-ab-browser]');
+  if (!sel) return;
+  S.ab.browser = sel.value;
+  localStorage.setItem('lancaster.abBrowser', sel.value);
+});
 function abSelBar() {
   const n = S.ab.sel.size;
   if (!n) return '';
@@ -4600,6 +4617,8 @@ function abSelBar() {
       <span class="grow"></span>
       <span class="faint small">Bot setup</span>
       <div class="ab-cfgpick">${pickBtn(cfg ? `${esc(cfg.name)} <span class="faint">· ${esc(flowName(cfg.flowId))}</span>` : '', 'data-act="abCfgPick"', S.configs.length ? 'Pick a bot setup' : 'No bot setups yet')}</div>
+      <span class="faint small">Browser</span>
+      ${abBrowserSelect(cfg)}
       ${btn('abStart', `Start run (${n})`, { cls: 'primary', ic: 'play', attrs: cfg && !over ? '' : 'disabled', title: !cfg ? 'Pick a bot setup first' : over ? abCapMsg() : 'One run per selected breeder' })}
     </div>`;
 }
@@ -4892,7 +4911,7 @@ Object.assign(ACT, {
       { confirmText: `Start ${plural(list.length, 'run')}` },
     );
     if (!ok) return;
-    await startBatch({ configId: cfg.id, breeders: list });
+    await startBatch({ configId: cfg.id, breeders: list, ...(S.ab.browser ? { browser: S.ab.browser } : {}) });
     S.ab.sel.clear();
     toast(`Started ${plural(list.length, 'breeder run')}`);
   },

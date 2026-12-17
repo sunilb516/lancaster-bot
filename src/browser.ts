@@ -19,18 +19,22 @@ const exists = (p?: string | null) => !!p && fs.existsSync(p);
 const winPaths = (...rel: string[]) =>
   [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean).flatMap((base) => rel.map((r) => path.join(base!, r)));
 
-/** Camoufox: CAMOUFOX_PATH, or the newest build fetched by `camoufox fetch` (…\camoufox\camoufox\Cache\…). */
+/** Camoufox (now also called Camoucat): CAMOUFOX_PATH / CAMOUCAT_PATH, or the newest build fetched by
+ *  `camoufox fetch` / `camoucat fetch` (…\camoufox\camoufox\Cache\… or …\camoucat\camoucat\Cache\browsers\…). */
 export function findCamoufox(): string | null {
-  if (exists(process.env.CAMOUFOX_PATH)) return process.env.CAMOUFOX_PATH!;
-  const exe = process.platform === 'win32' ? 'camoufox.exe' : process.platform === 'darwin' ? 'Camoufox.app/Contents/MacOS/camoufox' : 'camoufox';
-  const roots = [
-    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'camoufox', 'camoufox', 'Cache'),
-    process.env.HOME && path.join(process.env.HOME, '.cache', 'camoufox'),
-    process.env.HOME && path.join(process.env.HOME, 'Library', 'Caches', 'camoufox'),
-  ].filter(Boolean) as string[];
+  for (const v of [process.env.CAMOUFOX_PATH, process.env.CAMOUCAT_PATH]) if (exists(v)) return v!;
+  const names = ['camoufox', 'camoucat'];
+  const exes = names.map((n) => (process.platform === 'win32' ? `${n}.exe` : process.platform === 'darwin' ? `${n[0].toUpperCase()}${n.slice(1)}.app/Contents/MacOS/${n}` : n));
+  const roots = names.flatMap((n) =>
+    [
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, n, n, 'Cache'),
+      process.env.HOME && path.join(process.env.HOME, '.cache', n),
+      process.env.HOME && path.join(process.env.HOME, 'Library', 'Caches', n),
+    ].filter(Boolean),
+  ) as string[];
   const found: string[] = [];
   const walk = (dir: string, depth: number) => {
-    if (exists(path.join(dir, exe))) found.push(path.join(dir, exe));
+    for (const exe of exes) if (exists(path.join(dir, exe))) found.push(path.join(dir, exe));
     if (depth <= 0) return;
     let entries: fs.Dirent[] = [];
     try {
@@ -40,7 +44,7 @@ export function findCamoufox(): string | null {
     }
     for (const e of entries) if (e.isDirectory()) walk(path.join(dir, e.name), depth - 1);
   };
-  for (const r of roots) walk(r, 3);
+  for (const r of roots) walk(r, 4);
   if (!found.length) return null;
   return found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
 }
