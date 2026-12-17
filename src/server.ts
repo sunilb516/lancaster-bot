@@ -11,12 +11,12 @@ import { describeProxy, hitRotateUrl, isPerRequestRotation, parseProxyList, pick
 import { batches, breederVisits, configs, DATA_DIR, datasets, defaultDataSettings, defaultProxySettings, defaultRules, flows, newId, proxyStore, rules, SHOTS_DIR, sites, tempMails, usedFingerprints, variants } from './store';
 import * as tm from './tempmail';
 import * as ol from './outlook';
-import { unusedForPickers } from './mailboxes';
+import { findMailbox, unusedForPickers } from './mailboxes';
 import { thumb } from './thumbs';
 import { uniqueNames } from './names';
 import * as airbreed from './airbreed';
 import { batchCsv, batchXlsx } from './runExport';
-import { COLUMNS, datasetSummary, eligibleRecords, exportCsv, exportXlsx, importFile, normalizeRecord, suggest, validateRecord, validateRecords } from './dataset';
+import { COLUMNS, datasetSummary, eligibleRecords, exportCsv, exportXlsx, importFile, normalizeRecord, suggest, syncUsedRows, validateRecord, validateRecords } from './dataset';
 import type { BreederTarget, Dataset, Flow, NetworkMode, ProxySettings, RunCommand, RunConfig, Site, TestRecord, VariantDef } from './types';
 import { browserAvailability, BROWSERS, isBrowserChoice, playwrightVersion } from './browser';
 import { buildRunReport } from './report';
@@ -326,11 +326,18 @@ const dsOut = (d: Dataset) => ({ ...d, errors: validateRecords(d.records), summa
 const getDs = (req: Request) => {
   const d = datasets.get(param(req, 'id'));
   if (!d) throw bad('Test-data set not found');
+  if (syncUsedRows(d)) datasets.save(d); // rows whose Outlook account a run used count as used
   return d;
 };
 const fileSafe = (s: string) => s.replace(/[^a-z0-9-_]+/gi, '_').slice(0, 60) || 'test-data';
 
-app.get('/api/datasets', h(() => datasets.all().map(({ records, ...d }) => ({ ...d, summary: datasetSummary({ ...d, records }) }))));
+app.get('/api/datasets', h(() =>
+  datasets.all().map((full) => {
+    if (syncUsedRows(full)) datasets.save(full);
+    const { records, ...d } = full;
+    return { ...d, summary: datasetSummary({ ...d, records }) };
+  }),
+));
 app.post('/api/datasets', h((req) => {
   const now = new Date().toISOString();
   const name = String(req.body?.name ?? '').trim() || 'Test data';
@@ -447,7 +454,12 @@ app.post('/api/datasets/:id/status', h((req) => {
   for (const r of d.records) {
     if (ids && !ids.includes(r.id)) continue;
     if (used) Object.assign(r, { status: 'used', lastError: undefined, lastBatchId: undefined, usedAt: r.status === 'used' && r.usedAt ? r.usedAt : now });
-    else Object.assign(r, { status: 'new', lastError: undefined, lastBatchId: undefined, usedAt: undefined });
+    else {
+      Object.assign(r, { status: 'new', lastError: undefined, lastBatchId: undefined, usedAt: undefined });
+      // its Outlook account is free again too (else the row would show as used again straight away)
+      const box = findMailbox(r.email);
+      if (box?.kind === 'outlook' && box.acc.usedAt) ol.setInboxUsed(box.acc.id, false);
+    }
   }
   return dsOut(datasets.save(d));
 }));

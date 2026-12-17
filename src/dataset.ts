@@ -129,6 +129,23 @@ export type RecordErrors = Partial<Record<RecordField, string>>;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+/**
+ * Rows whose Outlook account (or Temp mail inbox) a run already used - e.g. a breeder run that took its email
+ * straight from the Outlook tab - are marked used here too. true when a row changed.
+ */
+export function syncUsedRows(d: { records: TestRecord[] }): boolean {
+  let changed = false;
+  for (const r of d.records) {
+    if (r.status === 'used' || !r.email) continue;
+    const box = findMailbox(r.email);
+    const at = box?.acc.usedAt;
+    if (!at) continue;
+    Object.assign(r, { status: 'used', usedAt: at, lastError: undefined });
+    changed = true;
+  }
+  return changed;
+}
+
 export function validateRecord(r: TestRecord): RecordErrors {
   const e: RecordErrors = {};
   for (const c of COLUMNS) if (c.required && !String(r[c.key] ?? '').trim()) e[c.key] = `${c.label} is required`;
