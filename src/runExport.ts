@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import type { Batch, RunResult } from './types';
 import { APP_NAME } from './variant';
 
-const BROWSER_NAMES: Record<string, string> = { chromium: 'Chromium', chrome: 'Google Chrome', msedge: 'Microsoft Edge', firefox: 'Firefox', camoufox: 'Camoufox' };
+const BROWSER_NAMES: Record<string, string> = { chromium: 'Chromium', chrome: 'Google Chrome', msedge: 'Microsoft Edge', brave: 'Brave', firefox: 'Firefox', camoufox: 'Camoufox' };
 const pad = (n: number) => String(n).padStart(2, '0');
 const when = (s?: string) => (s ? new Date(s) : undefined);
 const secs = (a?: string, b?: string) => (a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 100) / 10 : undefined);

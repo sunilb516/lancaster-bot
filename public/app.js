@@ -3048,7 +3048,7 @@ Object.assign(ACT, {
 // details, and manual control - pause, run one step, step back / skip, jump, finish by hand.
 const LIVE = { runs: new Map(), flows: new Map(), focus: null, collapsed: false, timer: null, stepsOpen: false, fpOpen: true, hold: false, pending: false };
 
-const BROWSER_NAMES = { chromium: 'Bundled Chromium', chrome: 'Google Chrome', msedge: 'Microsoft Edge', firefox: 'Firefox', camoufox: 'Camoufox' };
+const BROWSER_NAMES = { chromium: 'Bundled Chromium', chrome: 'Google Chrome', msedge: 'Microsoft Edge', brave: 'Brave', firefox: 'Firefox', camoufox: 'Camoufox' };
 
 /** "Firefox 158" / "Chrome 131" / "Edge 131" from a user agent */
 function uaBrowser(ua = '') {

@@ -177,8 +177,8 @@ export interface Dataset {
 
 export type DataSource = 'generated' | 'dataset';
 
-/** chromium/chrome/msedge = Chromium engine; firefox (Playwright build) / camoufox = Firefox engine */
-export type BrowserChoice = 'chromium' | 'chrome' | 'msedge' | 'firefox' | 'camoufox';
+/** chromium/chrome/msedge/brave = Chromium engine; firefox (Playwright build) / camoufox = Firefox engine */
+export type BrowserChoice = 'chromium' | 'chrome' | 'msedge' | 'brave' | 'firefox' | 'camoufox';
 
 export interface RunConfig {
   id: string;

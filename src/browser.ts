@@ -8,6 +8,7 @@ export const BROWSERS: { value: BrowserChoice; label: string; engine: 'chromium'
   { value: 'chromium', label: 'Bundled Chromium', engine: 'chromium', hint: 'Playwright’s own Chromium' },
   { value: 'chrome', label: 'Google Chrome', engine: 'chromium', hint: 'the Chrome installed on this PC' },
   { value: 'msedge', label: 'Microsoft Edge', engine: 'chromium', hint: 'the Edge installed on this PC' },
+  { value: 'brave', label: 'Brave', engine: 'chromium', hint: 'the Brave installed on this PC' },
   { value: 'firefox', label: 'Firefox', engine: 'firefox', hint: 'Playwright’s Firefox build (normal Firefox cannot be automated)' },
   { value: 'camoufox', label: 'Camoufox', engine: 'firefox', hint: 'Firefox-based browser, found in its install folder' },
 ];
@@ -49,6 +50,18 @@ export function findCamoufox(): string | null {
   return found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
 }
 
+/** Brave (Chromium-based): BRAVE_PATH, or its usual install folder (per user or for everyone). */
+export function findBrave(): string | null {
+  if (exists(process.env.BRAVE_PATH)) return process.env.BRAVE_PATH!;
+  const list =
+    process.platform === 'win32'
+      ? winPaths('BraveSoftware\\Brave-Browser\\Application\\brave.exe')
+      : process.platform === 'darwin'
+        ? ['/Applications/Brave Browser.app/Contents/MacOS/Brave Browser']
+        : ['/usr/bin/brave-browser', '/usr/bin/brave', '/snap/bin/brave', '/opt/brave.com/brave/brave'];
+  return list.find(exists) ?? null;
+}
+
 const safeExe = (fn: () => string) => {
   try {
     return fn();
@@ -65,10 +78,12 @@ export function browserAvailability(): Record<BrowserChoice, { ok: boolean; path
   const bundled = safeExe(() => chromium.executablePath());
   const ff = safeExe(() => firefox.executablePath());
   const camou = findCamoufox();
+  const brave = findBrave();
   return {
     chromium: { ok: exists(bundled) || !!edgePath || !!chromePath, path: exists(bundled) ? bundled : undefined },
     chrome: { ok: win ? !!chromePath : true, path: chromePath },
     msedge: { ok: win ? !!edgePath : true, path: edgePath },
+    brave: { ok: !!brave, path: brave ?? undefined },
     firefox: { ok: exists(ff), path: exists(ff) ? ff : undefined },
     camoufox: { ok: !!camou, path: camou ?? undefined },
   };
@@ -161,6 +176,13 @@ export async function launchBrowser(choice: string | undefined, launchOpts: Laun
       if (notInstalled((e as Error).message)) throw new Error('Playwright Firefox is not installed. Run: npx playwright install firefox');
       throw e;
     }
+  }
+
+  if (c === 'brave') {
+    const exe = findBrave();
+    if (!exe) throw new Error('Brave not found. Install Brave (brave.com), or set BRAVE_PATH to brave.exe - or pick another browser.');
+    // Brave's own shields / news / rewards pop-ups stay out of the way; it is driven like any Chromium
+    return chromium.launch({ ...opts, executablePath: exe, ignoreDefaultArgs: ['--enable-automation'] });
   }
 
   const first = c !== 'chromium' ? c : undefined;
